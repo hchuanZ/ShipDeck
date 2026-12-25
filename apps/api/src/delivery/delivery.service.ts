@@ -1,0 +1,309 @@
+import { ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import { DataSource, QueryFailedError } from "typeorm";
+import type { Principal } from "../auth/auth-access.js";
+import { USER_ROLE } from "../auth/user.entity.js";
+import {
+  ENVIRONMENT, field, imageReference, imageSource, IMAGE_SOURCE, KEY_FILE_PATTERN, positiveInt, RELEASE_STATUS, targetConfig, textField,
+  type EnvironmentKind, type HostConnection, type ImageSource, type ReleaseStatus, type Target, type TargetConfig,
+} from "./delivery-model.js";
+import { RemoteDocker } from "./remote-docker.js";
+
+const TARGET_COLUMNS = `t.id, t.project_id AS "projectId", t.application_id AS "applicationId",
+  t.environment_id AS "environmentId", e.kind, t.host_id AS "hostId", h.name AS "hostName",
+  h.address AS "hostAddress", t.host_port AS "hostPort", t.container_port AS "containerPort",
+  t.bind_address AS "bindAddress", t.health_path AS "healthPath", t.current_release_id AS "currentReleaseId",
+  current.image AS "currentImage", latest.status AS "latestStatus"`;
+const TARGET_JOINS = `JOIN project_environments e ON e.id = t.environment_id
+  JOIN delivery_hosts h ON h.id = t.host_id
+  LEFT JOIN releases current ON current.id = t.current_release_id
+  LEFT JOIN LATERAL (SELECT status FROM releases WHERE target_id = t.id ORDER BY created_at DESC LIMIT 1) latest ON true`;
+const RELEASE_COLUMNS = `r.id, r.target_id AS "targetId", r.image, r.image_id AS "imageId", r.image_source AS "imageSource", r.status,
+  r.created_at AS "createdAt", r.started_at AS "startedAt", r.finished_at AS "finishedAt", r.rollback_of AS "rollbackOf",
+  p.id AS "projectId", p.name AS "projectName", a.id AS "applicationId", a.name AS "applicationName", e.kind,
+  u.username AS actor, t.current_release_id = r.id AS current`;
+const RELEASE_JOINS = `JOIN deployment_targets t ON t.id = r.target_id JOIN projects p ON p.id = t.project_id
+  JOIN applications a ON a.id = t.application_id JOIN project_environments e ON e.id = t.environment_id
+  JOIN users u ON u.id = r.actor_id`;
+
+const HOST_COLUMNS = `id, name, address, ssh_user AS "sshUser", ssh_port AS "sshPort", key_ref AS "keyRef",
+  fingerprint, checked_at AS "checkedAt", check_ok AS "checkOk", check_message AS "checkMessage"`;
+
+type Host = HostConnection & { id: number; name: string };
+type Release = {
+  id: string; targetId: string; projectId: number; applicationId: number; image: string; imageId: string | null;
+  status: ReleaseStatus; kind: EnvironmentKind; config: TargetConfig; current: boolean; imageSource: ImageSource;
+};
+
+function databaseError(error: unknown): string | undefined {
+  return error instanceof QueryFailedError ? (error.driverError as { code?: string }).code : undefined;
+}
+
+function projectFields(input: unknown) {
+  return {
+    name: textField(input, "name", "项目名称", 120),
+    slug: textField(input, "slug", "项目标识", 80, /^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+  };
+}
+
+function hostFields(input: unknown) {
+  return {
+    name: textField(input, "name", "主机名称", 120),
+    address: textField(input, "address", "主机地址", 253, /^[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*$/).toLowerCase(),
+    sshUser: textField(input, "sshUser", "SSH 用户", 64, /^[a-z_][a-z0-9_-]*$/i),
+    sshPort: positiveInt(field(input, "sshPort"), "SSH 端口", 65535),
+    keyRef: textField(input, "keyRef", "密钥文件名", 80, KEY_FILE_PATTERN),
+    fingerprint: textField(input, "fingerprint", "SSH 指纹", 60, /^SHA256:[A-Za-z0-9+/]{43}$/),
+  };
+}
+
+function sameConnection(a: HostConnection, b: HostConnection): boolean {
+  return a.address === b.address && a.sshUser === b.sshUser && a.sshPort === b.sshPort &&
+    a.keyRef === b.keyRef && a.fingerprint === b.fingerprint;
+}
+
+@Injectable()
+export class DeliveryService {
+  constructor(private readonly db: DataSource, private readonly remote: RemoteDocker) {}
+
+  listProjects(user: Principal) {
+    return this.db.query(`SELECT p.id, p.name, p.slug, p.created_at AS "createdAt",
+      (SELECT count(*)::int FROM applications a WHERE a.project_id = p.id) AS "applicationCount",
+      (SELECT count(*)::int FROM project_members m WHERE m.project_id = p.id) AS "memberCount"
+      FROM projects p WHERE $1 OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = $2)
+      ORDER BY p.created_at DESC, p.id DESC`, [user.role === USER_ROLE.ADMIN, user.id]);
+  }
+
+  async createProject(input: unknown) {
+    const { name, slug } = projectFields(input);
+    try {
+      return await this.db.transaction(async (db) => {
+        const [project] = await db.query(`INSERT INTO projects (name, slug) VALUES ($1, $2) RETURNING id, name, slug`, [name, slug]);
+        await db.query(`INSERT INTO project_environments (project_id, kind) VALUES ($1, $2), ($1, $3)`,
+          [project.id, ENVIRONMENT.TEST, ENVIRONMENT.PRODUCTION]);
+        return project;
+      });
+    } catch (error) {
+      if (databaseError(error) === "23505") throw new ConflictException("项目标识已存在。");
+      throw error;
+    }
+  }
+
+  async updateProject(id: number, input: unknown) {
+    const { name, slug } = projectFields(input);
+    try {
+      const [project] = await this.db.query(`WITH saved AS (
+        UPDATE projects SET name = $2, slug = $3 WHERE id = $1 RETURNING id, name, slug
+      ) SELECT * FROM saved`, [id, name, slug]);
+      if (!project) throw new NotFoundException("项目不存在。");
+      return project;
+    } catch (error) {
+      if (databaseError(error) === "23505") throw new ConflictException("项目标识已存在。");
+      throw error;
+    }
+  }
+
+  private async projectFor(id: number, user: Principal) {
+    const [project] = await this.db.query(`SELECT p.id, p.name, p.slug FROM projects p WHERE p.id = $1
+      AND ($2 OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = $3))`,
+      [id, user.role === USER_ROLE.ADMIN, user.id]);
+    if (!project) throw new NotFoundException("项目不存在或无权访问。");
+    return project;
+  }
+
+  async project(id: number, user: Principal) {
+    const project = await this.projectFor(id, user);
+    const [members, applications, environments, targets] = await Promise.all([
+      this.db.query(`SELECT u.id, u.username, u.active FROM project_members m JOIN users u ON u.id = m.user_id
+        WHERE m.project_id = $1 ORDER BY u.username`, [id]),
+      this.db.query(`SELECT id, name FROM applications WHERE project_id = $1 ORDER BY id`, [id]),
+      this.db.query(`SELECT id, kind FROM project_environments WHERE project_id = $1 ORDER BY id`, [id]),
+      this.db.query(`SELECT ${TARGET_COLUMNS} FROM deployment_targets t ${TARGET_JOINS} WHERE t.project_id = $1`, [id]),
+    ]);
+    return { ...project, members, applications, environments, targets };
+  }
+
+  async setMember(projectId: number, input: unknown) {
+    const userId = positiveInt(field(input, "userId"), "账号");
+    if (field(input, "remove") === true) {
+      await this.db.query(`DELETE FROM project_members WHERE project_id = $1 AND user_id = $2`, [projectId, userId]);
+      return { ok: true };
+    }
+    const [member] = await this.db.query(`SELECT p.id FROM projects p, users u WHERE p.id = $1 AND u.id = $2 AND u.active`, [projectId, userId]);
+    if (!member) throw new NotFoundException("项目或可用账号不存在。");
+    await this.db.query(`INSERT INTO project_members (project_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [projectId, userId]);
+    return { ok: true };
+  }
+
+  async createApplication(projectId: number, input: unknown) {
+    const name = textField(input, "name", "应用名称", 120);
+    try {
+      const [app] = await this.db.query(`INSERT INTO applications (project_id, name) VALUES ($1, $2) RETURNING id, name`, [projectId, name]);
+      return app;
+    } catch (error) {
+      if (databaseError(error) === "23505") throw new ConflictException("项目中已有同名应用。");
+      if (databaseError(error) === "23503") throw new NotFoundException("项目不存在。");
+      throw error;
+    }
+  }
+
+  async application(projectId: number, id: number, user: Principal) {
+    const project = await this.projectFor(projectId, user);
+    const [[application], environments, targets] = await Promise.all([
+      this.db.query(`SELECT id, name FROM applications WHERE project_id = $1 AND id = $2`, [projectId, id]),
+      this.db.query(`SELECT id, kind FROM project_environments WHERE project_id = $1 ORDER BY id`, [projectId]),
+      this.db.query(`SELECT ${TARGET_COLUMNS} FROM deployment_targets t ${TARGET_JOINS} WHERE t.project_id = $1 AND t.application_id = $2`, [projectId, id]),
+    ]);
+    if (!application) throw new NotFoundException("应用不存在。");
+    return { ...application, project, environments, targets };
+  }
+
+  listHosts() {
+    return this.db.query(`SELECT ${HOST_COLUMNS}, (SELECT count(*)::int FROM deployment_targets t WHERE t.host_id = h.id) AS "targetCount"
+      FROM delivery_hosts h ORDER BY id DESC`);
+  }
+
+  async host(id: number) {
+    const [host] = await this.db.query<Host[]>(`SELECT ${HOST_COLUMNS} FROM delivery_hosts WHERE id = $1`, [id]);
+    if (!host) throw new NotFoundException("主机不存在。");
+    const targets = await this.db.query(`SELECT ${TARGET_COLUMNS}, p.name AS "projectName", a.name AS "applicationName"
+      FROM deployment_targets t ${TARGET_JOINS} JOIN projects p ON p.id = t.project_id
+      JOIN applications a ON a.id = t.application_id WHERE t.host_id = $1`, [id]);
+    return { ...host, targets };
+  }
+
+  async createHost(input: unknown) {
+    const { name, address, sshUser, sshPort, keyRef, fingerprint } = hostFields(input);
+    try {
+      const [host] = await this.db.query(`INSERT INTO delivery_hosts (name, address, ssh_user, ssh_port, key_ref, fingerprint)
+        VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${HOST_COLUMNS}`, [name, address, sshUser, sshPort, keyRef, fingerprint]);
+      return host;
+    } catch (error) {
+      if (databaseError(error) === "23505") throw new ConflictException("此 SSH 地址和端口已登记。");
+      throw error;
+    }
+  }
+
+  async updateHost(id: number, input: unknown) {
+    const fields = hostFields(input);
+    try {
+      return await this.db.transaction(async (db) => {
+        const [host] = await db.query<Host[]>(`SELECT ${HOST_COLUMNS} FROM delivery_hosts WHERE id = $1 FOR UPDATE`, [id]);
+        if (!host) throw new NotFoundException("主机不存在。");
+        if (sameConnection(host, fields)) {
+          await db.query(`UPDATE delivery_hosts SET name = $2 WHERE id = $1`, [id, fields.name]);
+          return { ...host, name: fields.name };
+        }
+        const [target] = await db.query(`SELECT 1 FROM deployment_targets WHERE host_id = $1 LIMIT 1`, [id]);
+        if (target) throw new ConflictException("这台主机已绑定部署目标，只能修改名称。");
+        const [updated] = await db.query(`WITH saved AS (UPDATE delivery_hosts SET name = $2, address = $3,
+          ssh_user = $4, ssh_port = $5, key_ref = $6, fingerprint = $7, checked_at = NULL, check_ok = NULL, check_message = NULL
+          WHERE id = $1 RETURNING ${HOST_COLUMNS}) SELECT * FROM saved`,
+          [id, fields.name, fields.address, fields.sshUser, fields.sshPort, fields.keyRef, fields.fingerprint]);
+        return updated;
+      });
+    } catch (error) {
+      if (databaseError(error) === "23505") throw new ConflictException("此 SSH 地址和端口已登记。");
+      throw error;
+    }
+  }
+
+  async checkHost(id: number) {
+    const host = await this.host(id);
+    const result = await this.remote.check(host).then(
+      (message) => ({ ok: true, message }),
+      (error: unknown) => ({ ok: false, message: error instanceof Error ? error.message : "连接失败。" }),
+    );
+    const [saved] = await this.db.query(`WITH checked AS (UPDATE delivery_hosts SET checked_at = now(), check_ok = $2, check_message = $3
+      WHERE id = $1 AND address = $4 AND ssh_user = $5 AND ssh_port = $6 AND key_ref = $7 AND fingerprint = $8
+      RETURNING id) SELECT id FROM checked`,
+      [id, result.ok, result.message.slice(0, 2000), host.address, host.sshUser, host.sshPort, host.keyRef, host.fingerprint]);
+    if (!saved) throw new ConflictException("主机连接设置已变更，请重新测试连接。");
+    return result;
+  }
+
+  async saveTarget(projectId: number, applicationId: number, input: unknown) {
+    const environmentId = positiveInt(field(input, "environmentId"), "环境");
+    const config = targetConfig(input);
+    try {
+      return await this.db.transaction(async (db) => {
+        // Share the target lock with enqueue so it snapshots a complete, committed configuration.
+        await db.query(`SELECT id FROM deployment_targets WHERE project_id = $1
+          AND application_id = $2 AND environment_id = $3 FOR UPDATE`, [projectId, applicationId, environmentId]);
+        const [target] = await db.query(`INSERT INTO deployment_targets AS t
+        (project_id, application_id, environment_id, host_id, host_port, container_port, bind_address, health_path)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        ON CONFLICT (application_id, environment_id) DO UPDATE SET host_id = excluded.host_id,
+          host_port = excluded.host_port, container_port = excluded.container_port, bind_address = excluded.bind_address,
+          health_path = excluded.health_path
+        WHERE t.project_id = excluded.project_id AND (NOT EXISTS (SELECT 1 FROM releases r WHERE r.target_id = t.id) OR
+          (t.host_id = excluded.host_id AND t.host_port = excluded.host_port AND t.bind_address = excluded.bind_address))
+          AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.target_id = t.id AND r.status IN ($9, $10))
+        RETURNING t.id`, [projectId, applicationId, environmentId, config.hostId, config.hostPort,
+        config.containerPort, config.bindAddress, config.healthPath, RELEASE_STATUS.QUEUED, RELEASE_STATUS.RUNNING]);
+        if (!target) throw new ConflictException("已有发布记录的目标保留原主机和入口，发布进行中时配置不可编辑。");
+        return target;
+      });
+    } catch (error) {
+      if (databaseError(error) === "23505") throw new ConflictException("该主机端口已被其他目标使用。");
+      if (databaseError(error) === "23503") throw new NotFoundException("应用、环境或主机不存在，或应用与环境不属于同一项目。");
+      throw error;
+    }
+  }
+
+  listReleases(user: Principal, filters: { projectId?: number; applicationId?: number; kind?: EnvironmentKind }) {
+    return this.db.query(`SELECT ${RELEASE_COLUMNS} FROM releases r ${RELEASE_JOINS}
+      WHERE ($1 OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = t.project_id AND m.user_id = $2))
+        AND ($3::integer IS NULL OR t.project_id = $3) AND ($4::integer IS NULL OR t.application_id = $4)
+        AND ($5::text IS NULL OR e.kind = $5) ORDER BY r.created_at DESC LIMIT 100`,
+      [user.role === USER_ROLE.ADMIN, user.id, filters.projectId, filters.applicationId, filters.kind]);
+  }
+
+  async release(id: string, user: Principal) {
+    const [release] = await this.db.query<Release[]>(`SELECT ${RELEASE_COLUMNS}, r.logs, r.config, h.name AS "hostName", h.address AS "hostAddress"
+      FROM releases r ${RELEASE_JOINS} JOIN delivery_hosts h ON h.id = t.host_id WHERE r.id = $1
+      AND ($2 OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = t.project_id AND m.user_id = $3))`,
+      [id, user.role === USER_ROLE.ADMIN, user.id]);
+    if (!release) throw new NotFoundException("发布不存在或无权访问。");
+    return release;
+  }
+
+  async releaseOutput(id: string, user: Principal) {
+    const release = await this.release(id, user);
+    if (!release.current) throw new ConflictException("应用日志仅可从当前运行版本读取。");
+    const host = await this.host(release.config.hostId);
+    return { output: await this.remote.output(host, id).catch(() => {
+      throw new ConflictException("暂时无法读取该运行实例的日志。");
+    }) };
+  }
+
+  async enqueue(targetId: string, user: Principal, input: unknown, rollback?: Release) {
+    const image = rollback?.image ?? imageReference(input);
+    const source = rollback ? IMAGE_SOURCE.LOCAL : imageSource(input);
+    try {
+      return await this.db.transaction(async (db) => {
+        const [target] = await db.query<Target[]>(`SELECT ${TARGET_COLUMNS} FROM deployment_targets t ${TARGET_JOINS}
+          WHERE t.id = $1 AND ($2 OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = t.project_id AND m.user_id = $3))
+          FOR UPDATE OF t`, [targetId, user.role === USER_ROLE.ADMIN, user.id]);
+        if (!target) throw new NotFoundException("部署目标不存在或无权访问。");
+        if (target.kind === ENVIRONMENT.PRODUCTION && user.role !== USER_ROLE.ADMIN) {
+          throw new ForbiddenException("生产环境由平台管理员发布。");
+        }
+        if (rollback && target.currentReleaseId === rollback.id) throw new ConflictException("所选版本已在运行。");
+        const { hostId, hostPort, containerPort, bindAddress, healthPath } = rollback?.config ?? target;
+        const config: TargetConfig = { hostId, hostPort, containerPort, bindAddress, healthPath };
+        const [release] = await db.query(`INSERT INTO releases (target_id, actor_id, image, image_id, rollback_of, config, image_source)
+          VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, status`, [targetId, user.id, image, rollback?.imageId, rollback?.id, config, source]);
+        return release;
+      });
+    } catch (error) {
+      if (databaseError(error) === "23505") throw new ConflictException("该目标已有发布在排队或运行中。");
+      throw error;
+    }
+  }
+
+  async rollback(id: string, user: Principal) {
+    const release = await this.release(id, user);
+    if (release.status !== RELEASE_STATUS.SUCCEEDED || !release.imageId) throw new ConflictException("请选择成功发布的历史版本。");
+    return this.enqueue(release.targetId, user, undefined, release);
+  }
+}

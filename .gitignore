@@ -6,3 +6,4 @@ dist/
 !.env.example
 *.dump
 *.tar
+.shipdeck/

@@ -1,17 +1,24 @@
 import { stdin } from "node:process";
 import dataSource from "../database/data-source.js";
-import { hashPassword, isValidPassword, normalizeUsername, PASSWORD_MAX_LENGTH } from "./credentials.js";
+import {
+  hashPassword,
+  isValidPassword,
+  normalizeUsername,
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+} from "./credentials.js";
 import { USER_ROLE, User } from "./user.entity.js";
 
 const BOOTSTRAP_LOCK_NAMESPACE = 3410;
 const BOOTSTRAP_ADMIN_LOCK = 1;
+const PASSWORD_LENGTH_ERROR = `The password must be ${PASSWORD_MIN_LENGTH}–${PASSWORD_MAX_LENGTH} characters.`;
 
 async function readPassword(): Promise<string> {
   stdin.setEncoding("utf8");
   let input = "";
   for await (const chunk of stdin) {
     input += String(chunk);
-    if (input.length > PASSWORD_MAX_LENGTH + 2) throw new Error("The password must be 12–128 characters.");
+    if (input.length > PASSWORD_MAX_LENGTH + 2) throw new Error(PASSWORD_LENGTH_ERROR);
   }
   return input.replace(/\r?\n$/, "");
 }
@@ -22,7 +29,7 @@ async function bootstrap(): Promise<void> {
     throw new Error("Pass an administrator username and pipe the initial password through stdin.");
   }
   const password = await readPassword();
-  if (!isValidPassword(password)) throw new Error("The password must be 12–128 characters.");
+  if (!isValidPassword(password)) throw new Error(PASSWORD_LENGTH_ERROR);
   const passwordHash = await hashPassword(password);
 
   await dataSource.initialize();

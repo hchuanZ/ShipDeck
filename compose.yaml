@@ -39,6 +39,12 @@ services:
       SHIPDECK_SESSION_SECRET: ${SHIPDECK_SESSION_SECRET:?Set SHIPDECK_SESSION_SECRET in .env}
       SHIPDECK_COOKIE_SECURE: ${SHIPDECK_COOKIE_SECURE:-false}
       SHIPDECK_PROXY_HOPS: ${SHIPDECK_PROXY_HOPS:-0}
+      SHIPDECK_DEPLOY_KEY_DIR: /run/shipdeck/keys
+    volumes:
+      - type: bind
+        source: ${SHIPDECK_DEPLOY_KEYS_DIRECTORY:-./.shipdeck/keys}
+        target: /run/shipdeck/keys
+        read_only: true
     restart: unless-stopped
     depends_on:
       db:

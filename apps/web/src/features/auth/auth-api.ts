@@ -37,15 +37,35 @@ async function requireSuccess(response: Response): Promise<void> {
   throw new AuthRequestError(message);
 }
 
-async function post(path: string, data?: Credentials | (Credentials & { role: Role })) {
+async function mutate(path: string, data?: unknown, method: "POST" | "PATCH" = "POST") {
   const response = await fetch(AUTH_API.csrf, { cache: "no-store" });
   await requireSuccess(response);
   const { csrfToken } = (await response.json()) as { csrfToken: string };
   return fetch(path, {
-    method: "POST",
+    method,
     headers: { [CSRF_HEADER]: csrfToken, "Content-Type": "application/json" },
     body: data ? JSON.stringify(data) : undefined,
   });
+}
+
+export async function readApi<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(path, { cache: "no-store", signal });
+  await requireSuccess(response);
+  return (await response.json()) as T;
+}
+
+export async function writeApi<T>(path: string, data?: unknown, method?: "PATCH"): Promise<T> {
+  const response = await mutate(path, data, method);
+  await requireSuccess(response);
+  return (await response.json()) as T;
+}
+
+export function disableAccount(id: number) {
+  return writeApi(`${AUTH_API.users}/${id}/disable`);
+}
+
+export function updateAccount(id: number, identity: Pick<CurrentUser, "username" | "role">) {
+  return writeApi<CurrentUser>(`${AUTH_API.users}/${id}`, identity, "PATCH");
 }
 
 export const sessionQuery = queryOptions({
@@ -70,18 +90,16 @@ export const accountsQuery = queryOptions({
 });
 
 export async function signIn(credentials: Credentials): Promise<CurrentUser> {
-  const response = await post(AUTH_API.login, credentials);
+  const response = await mutate(AUTH_API.login, credentials);
   await requireSuccess(response);
   return (await response.json()) as CurrentUser;
 }
 
 export async function signOut(): Promise<void> {
-  const response = await post(AUTH_API.logout);
+  const response = await mutate(AUTH_API.logout);
   if (response.status !== HTTP_UNAUTHORIZED) await requireSuccess(response);
 }
 
 export async function createAccount(account: Credentials & { role: Role }): Promise<CurrentUser> {
-  const response = await post(AUTH_API.users, account);
-  await requireSuccess(response);
-  return (await response.json()) as CurrentUser;
+  return writeApi<CurrentUser>(AUTH_API.users, account);
 }

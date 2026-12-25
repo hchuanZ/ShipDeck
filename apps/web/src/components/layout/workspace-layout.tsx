@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, Outlet, useNavigate } from "@tanstack/react-router";
-import { Activity, LogOut, Users } from "lucide-react";
+import { Activity, FolderKanban, History, LogOut, Server, Users } from "lucide-react";
 import { useState } from "react";
 import { BrandMark } from "@/components/brand-mark";
 import { Button } from "@/components/ui/button";
@@ -41,6 +41,20 @@ export function WorkspaceLayout({ user }: { user: CurrentUser }) {
           <Link to={ROUTE.STATUS} activeOptions={{ exact: true }} className={navLinkClass}>
             <Activity className="size-4" aria-hidden="true" />
             服务状态
+          </Link>
+          <Link to={ROUTE.PROJECTS} className={navLinkClass}>
+            <FolderKanban className="size-4" aria-hidden="true" />
+            项目
+          </Link>
+          {user.role === ROLE.ADMIN && (
+            <Link to={ROUTE.HOSTS} className={navLinkClass}>
+              <Server className="size-4" aria-hidden="true" />
+              资源
+            </Link>
+          )}
+          <Link to={ROUTE.RELEASES} className={navLinkClass}>
+            <History className="size-4" aria-hidden="true" />
+            发布记录
           </Link>
           {user.role === ROLE.ADMIN && (
             <Link to={ROUTE.ACCOUNTS} activeOptions={{ exact: true }} className={navLinkClass}>

@@ -1,251 +1,249 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { UserPlus } from "lucide-react";
-import { type SubmitEvent, useState } from "react";
+import { Pencil, Plus } from "lucide-react";
+import { CancelDialog, ManagementDialog, managementDate } from "@/components/management-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { PasswordInput } from "@/components/ui/password-input";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectLabel,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import {
+  DeliveryForm,
+  ErrorText,
+  Field,
+  Loading,
+  PageTitle,
+  SelectField,
+} from "@/features/delivery/delivery-ui";
 import {
   accountsQuery,
-  AuthRequestError,
   createAccount,
+  disableAccount,
   ROLE,
-  type Role,
   roleLabel,
+  sessionQuery,
+  type Account,
+  updateAccount,
 } from "./auth-api";
-import { ACCOUNT_INPUT, AUTH_FIELD, readCredentials } from "./credential-form";
+import { ACCOUNT_INPUT, AUTH_FIELD } from "./credential-form";
 
-const ACCOUNT_ROLES = [ROLE.DEVELOPER, ROLE.ADMIN].map((value) => ({
-  value,
-  label: roleLabel[value],
-}));
+const ROLE_OPTIONS = Object.values(ROLE).map((value) => ({ value, label: roleLabel[value] }));
 const DEFAULT_ROLE = ROLE.DEVELOPER;
-const ACCOUNT_FIELD_MESSAGE_ID = {
-  [AUTH_FIELD.USERNAME]: `${AUTH_FIELD.USERNAME}-error`,
-  [AUTH_FIELD.PASSWORD]: `${AUTH_FIELD.PASSWORD}-message`,
-} as const;
-const PASSWORD_HINT = `至少 ${ACCOUNT_INPUT.PASSWORD_MIN} 个字符。`;
-type CredentialField = keyof typeof ACCOUNT_FIELD_MESSAGE_ID;
 
-function validateUsername(username: string): string {
-  const length = username.trim().length;
-  if (!length) return "请输入账号。";
-  if (length < ACCOUNT_INPUT.USERNAME_MIN) return `账号至少 ${ACCOUNT_INPUT.USERNAME_MIN} 个字符。`;
-  return "";
+function AccountDialog({ account, self = false }: { account?: Account; self?: boolean }) {
+  const client = useQueryClient();
+  const title = account ? "编辑账号" : "新增账号";
+  const options = self ? ROLE_OPTIONS.filter(({ value }) => value === ROLE.ADMIN) : ROLE_OPTIONS;
+  return (
+    <ManagementDialog
+      trigger={
+        account ? (
+          <Button
+            type="button"
+            variant="ghost"
+            className="min-h-11"
+            aria-label={`编辑账号 ${account.username}`}
+          >
+            <Pencil aria-hidden="true" />
+            编辑
+          </Button>
+        ) : (
+          <Button type="button" className="min-h-11 rounded-full px-4">
+            <Plus aria-hidden="true" />
+            新增账号
+          </Button>
+        )
+      }
+      title={title}
+      description={
+        account
+          ? `修改 ${account.username} 的账号名称和平台角色。`
+          : "创建供团队成员登录 ShipDeck 的账号。"
+      }
+    >
+      {(close) => (
+        <DeliveryForm
+          submit={account ? "保存修改" : "创建账号"}
+          cancel={<CancelDialog />}
+          action={async (fields) => {
+            const suppliedUsername = fields[AUTH_FIELD.USERNAME];
+            const username = typeof suppliedUsername === "string" ? suppliedUsername : "";
+            const role = fields[AUTH_FIELD.ROLE];
+            if (role !== ROLE.ADMIN && role !== ROLE.DEVELOPER) throw new Error("请选择角色。");
+            if (account) {
+              const updated = await updateAccount(account.id, { username, role });
+              if (self) client.setQueryData(sessionQuery.queryKey, updated);
+            } else {
+              const password = fields[AUTH_FIELD.PASSWORD];
+              await createAccount({
+                username,
+                role,
+                password: typeof password === "string" ? password : "",
+              });
+            }
+            await client.invalidateQueries({ queryKey: accountsQuery.queryKey });
+            close();
+          }}
+        >
+          <Field
+            id="account-username"
+            name={AUTH_FIELD.USERNAME}
+            label="账号"
+            required
+            minLength={ACCOUNT_INPUT.USERNAME_MIN}
+            maxLength={ACCOUNT_INPUT.USERNAME_MAX}
+            defaultValue={account?.username}
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+          />
+          {!account && (
+            <Field
+              id="account-password"
+              name={AUTH_FIELD.PASSWORD}
+              label="初始密码"
+              required
+              password
+              autoComplete="new-password"
+              minLength={ACCOUNT_INPUT.PASSWORD_MIN}
+              maxLength={ACCOUNT_INPUT.PASSWORD_MAX}
+              hint={`至少 ${ACCOUNT_INPUT.PASSWORD_MIN} 个字符。`}
+            />
+          )}
+          <SelectField
+            name={AUTH_FIELD.ROLE}
+            label="角色"
+            defaultValue={account?.role ?? DEFAULT_ROLE}
+            items={options}
+          />
+        </DeliveryForm>
+      )}
+    </ManagementDialog>
+  );
 }
 
-function validatePassword(password: string): string {
-  if (!password) return "请输入初始密码。";
-  if (password.length < ACCOUNT_INPUT.PASSWORD_MIN) return `初始密码${PASSWORD_HINT}`;
-  return "";
+function DisableAccountDialog({ account }: { account: Account }) {
+  const client = useQueryClient();
+  return (
+    <ManagementDialog
+      trigger={
+        <Button
+          type="button"
+          variant="ghost"
+          className="min-h-11 text-muted-foreground"
+          aria-label={`停用账号 ${account.username}`}
+        >
+          停用
+        </Button>
+      }
+      title="停用账号"
+      description={`停用 ${account.username} 后，该账号无法登录，现有会话会失效。`}
+    >
+      {(close) => (
+        <DeliveryForm
+          submit="确认停用"
+          destructive
+          cancel={<CancelDialog />}
+          action={async () => {
+            await disableAccount(account.id);
+            await client.invalidateQueries({ queryKey: accountsQuery.queryKey });
+            close();
+          }}
+        >
+          {null}
+        </DeliveryForm>
+      )}
+    </ManagementDialog>
+  );
 }
 
 export default function AccountsPage() {
-  const client = useQueryClient();
   const accounts = useQuery(accountsQuery);
-  const [pending, setPending] = useState(false);
-  const [failure, setFailure] = useState("");
-  const [notice, setNotice] = useState("");
-  const [role, setRole] = useState<Role>(DEFAULT_ROLE);
-  const [fieldErrors, setFieldErrors] = useState<Partial<Record<CredentialField, string>>>({});
-
-  async function handleCreate(event: SubmitEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (pending) return;
-    const form = event.currentTarget;
-    const credentials = readCredentials(new FormData(form));
-    const errors = {
-      [AUTH_FIELD.USERNAME]: validateUsername(credentials.username),
-      [AUTH_FIELD.PASSWORD]: validatePassword(credentials.password),
-    };
-    setFieldErrors(errors);
-    setFailure("");
-    setNotice("");
-    if (errors.username || errors.password) {
-      const field = errors.username ? AUTH_FIELD.USERNAME : AUTH_FIELD.PASSWORD;
-      const input = form.elements.namedItem(field);
-      if (input instanceof HTMLInputElement) input.focus();
-      return;
-    }
-    setPending(true);
-    try {
-      const account = await createAccount({ ...credentials, role });
-      form.reset();
-      setRole(DEFAULT_ROLE);
-      setNotice(`已创建账号 ${account.username}。`);
-      await client.invalidateQueries({ queryKey: accountsQuery.queryKey });
-    } catch (error) {
-      setFailure(
-        error instanceof AuthRequestError ? error.message : "暂时无法创建账号，请稍后重试。",
-      );
-    } finally {
-      setPending(false);
-    }
-  }
-
+  const session = useQuery(sessionQuery);
   return (
-    <div className="space-y-6 md:space-y-8">
-      <h1 className="text-3xl font-semibold tracking-tight md:text-4xl">账号管理</h1>
-      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
-        <section
-          aria-labelledby="accounts-heading"
-          className="rounded-panel border border-border bg-card shadow-panel"
-        >
-          <h2 id="accounts-heading" className="border-b border-border px-5 py-5 font-semibold">
-            平台账号
-          </h2>
+    <div className="space-y-5 md:space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <PageTitle title="账号管理" description="管理平台账号、角色和登录状态。" />
+        <AccountDialog />
+      </div>
+      <ErrorText error={accounts.error} />
+      <Table aria-label="平台账号">
+        <TableHeader>
+          <TableRow>
+            <TableHead>账号</TableHead>
+            <TableHead>平台角色</TableHead>
+            <TableHead>状态</TableHead>
+            <TableHead>创建时间</TableHead>
+            <TableHead className="text-right">操作</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
           {accounts.isPending && (
-            <p role="status" className="p-5 text-sm text-muted-foreground">
-              正在读取账号…
-            </p>
+            <TableRow>
+              <TableCell colSpan={5}>
+                <Loading />
+              </TableCell>
+            </TableRow>
           )}
           {accounts.isError && (
-            <div className="space-y-3 p-5">
-              <p role="alert" className="text-sm text-status-error">
-                账号列表加载失败。
-              </p>
-              <Button variant="outline" onClick={() => void accounts.refetch()}>
-                重新加载
-              </Button>
-            </div>
-          )}
-          {accounts.data && (
-            <ul className="divide-y divide-border px-5">
-              {accounts.data.map((account) => (
-                <li key={account.id} className="flex items-center justify-between gap-3 py-4">
-                  <span className="min-w-0 wrap-anywhere font-medium">{account.username}</span>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <Badge variant="secondary">{roleLabel[account.role]}</Badge>
-                    {!account.active && <Badge variant="outline">已停用</Badge>}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-
-        <section
-          aria-labelledby="create-account-heading"
-          className="rounded-panel border border-border bg-card p-5 shadow-panel"
-        >
-          <h2 id="create-account-heading" className="mb-5 font-semibold">
-            创建账号
-          </h2>
-          <form className="space-y-4" noValidate onSubmit={(event) => void handleCreate(event)}>
-            <div className="space-y-2">
-              <label htmlFor={AUTH_FIELD.USERNAME} className="block text-sm font-medium">
-                账号
-              </label>
-              <Input
-                id={AUTH_FIELD.USERNAME}
-                name={AUTH_FIELD.USERNAME}
-                minLength={ACCOUNT_INPUT.USERNAME_MIN}
-                maxLength={ACCOUNT_INPUT.USERNAME_MAX}
-                required
-                autoComplete="off"
-                className="h-11"
-                disabled={pending}
-                aria-invalid={Boolean(fieldErrors.username)}
-                aria-describedby={
-                  fieldErrors.username ? ACCOUNT_FIELD_MESSAGE_ID.username : undefined
-                }
-                onChange={(event) => {
-                  if (!fieldErrors.username) return;
-                  const message = validateUsername(event.currentTarget.value);
-                  setFieldErrors((errors) => ({ ...errors, [AUTH_FIELD.USERNAME]: message }));
-                }}
-              />
-              {fieldErrors.username && (
-                <p
-                  id={ACCOUNT_FIELD_MESSAGE_ID.username}
-                  role="alert"
-                  className="text-sm text-status-error"
+            <TableRow>
+              <TableCell colSpan={5}>
+                <Button
+                  variant="outline"
+                  className="min-h-11"
+                  onClick={() => void accounts.refetch()}
                 >
-                  {fieldErrors.username}
-                </p>
-              )}
-            </div>
-            <div className="space-y-2">
-              <label htmlFor={AUTH_FIELD.PASSWORD} className="block text-sm font-medium">
-                初始密码
-              </label>
-              <PasswordInput
-                id={AUTH_FIELD.PASSWORD}
-                name={AUTH_FIELD.PASSWORD}
-                minLength={ACCOUNT_INPUT.PASSWORD_MIN}
-                maxLength={ACCOUNT_INPUT.PASSWORD_MAX}
-                required
-                autoComplete="new-password"
-                className="h-11"
-                disabled={pending}
-                aria-invalid={Boolean(fieldErrors.password)}
-                aria-describedby={ACCOUNT_FIELD_MESSAGE_ID.password}
-                onChange={(event) => {
-                  if (!fieldErrors.password) return;
-                  const message = validatePassword(event.currentTarget.value);
-                  setFieldErrors((errors) => ({ ...errors, [AUTH_FIELD.PASSWORD]: message }));
-                }}
-              />
-              <p
-                id={ACCOUNT_FIELD_MESSAGE_ID.password}
-                role={fieldErrors.password ? "alert" : undefined}
-                className={
-                  fieldErrors.password
-                    ? "text-sm text-status-error"
-                    : "text-xs text-muted-foreground"
-                }
-              >
-                {fieldErrors.password || PASSWORD_HINT}
-              </p>
-            </div>
-            <div className="space-y-2">
-              <Select<Role>
-                name={AUTH_FIELD.ROLE}
-                items={ACCOUNT_ROLES}
-                value={role}
-                disabled={pending}
-                onValueChange={(value) => {
-                  if (value !== null) setRole(value);
-                }}
-              >
-                <SelectLabel className="block text-sm font-medium">角色</SelectLabel>
-                <SelectTrigger className="h-11 w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {ACCOUNT_ROLES.map(({ value, label }) => (
-                    <SelectItem key={value} value={value}>
-                      {label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            {failure && (
-              <p role="alert" className="text-sm text-status-error">
-                {failure}
-              </p>
-            )}
-            {notice && (
-              <p role="status" className="text-sm text-status-ready">
-                {notice}
-              </p>
-            )}
-            <Button type="submit" disabled={pending} className="min-h-11 rounded-full px-4">
-              <UserPlus aria-hidden="true" />
-              {pending ? "正在创建…" : "创建账号"}
-            </Button>
-          </form>
-        </section>
-      </div>
+                  重新加载
+                </Button>
+              </TableCell>
+            </TableRow>
+          )}
+          {accounts.data?.length === 0 && (
+            <TableRow>
+              <TableCell colSpan={5} className="text-muted-foreground">
+                暂无账号。
+              </TableCell>
+            </TableRow>
+          )}
+          {accounts.data?.map((account) => (
+            <TableRow key={account.id}>
+              <TableCell className="font-medium">
+                {account.username}
+                {account.id === session.data?.id && (
+                  <span className="ml-2 text-xs font-normal text-muted-foreground">当前账号</span>
+                )}
+              </TableCell>
+              <TableCell>
+                <Badge variant="secondary">{roleLabel[account.role]}</Badge>
+              </TableCell>
+              <TableCell>
+                <Badge variant={account.active ? "secondary" : "outline"}>
+                  <span
+                    className={`size-1.5 rounded-full ${account.active ? "bg-status-ready" : "bg-status-pending"}`}
+                    aria-hidden="true"
+                  />
+                  {account.active ? "启用" : "已停用"}
+                </Badge>
+              </TableCell>
+              <TableCell className="font-mono text-xs text-muted-foreground">
+                {managementDate.format(new Date(account.createdAt))}
+              </TableCell>
+              <TableCell>
+                <div className="flex justify-end gap-1">
+                  <AccountDialog account={account} self={account.id === session.data?.id} />
+                  {account.active && session.data && session.data.id !== account.id && (
+                    <DisableAccountDialog account={account} />
+                  )}
+                </div>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
     </div>
   );
 }

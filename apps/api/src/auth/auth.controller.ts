@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Header, HttpCode, Post, Req, Res } from "@nestjs/common";
+import { Body, Controller, Get, Header, HttpCode, Param, ParseIntPipe, Patch, Post, Req, Res } from "@nestjs/common";
 import type { Request, Response } from "express";
 import { randomBytes } from "node:crypto";
 import { type AuthenticatedRequest, Public, RequireRole } from "./auth-access.js";
@@ -68,5 +68,15 @@ export class UsersController {
   @Header("Cache-Control", "no-store")
   create(@Body() input: unknown) {
     return this.auth.createUser(input);
+  }
+
+  @Patch(":id")
+  update(@Param("id", ParseIntPipe) id: number, @Body() input: unknown, @Req() request: AuthenticatedRequest) {
+    return this.auth.updateUser(id, request.currentUser.id, input);
+  }
+
+  @Post(`:id/${AUTH_PATH.disable}`)
+  disable(@Param("id", ParseIntPipe) id: number, @Req() request: AuthenticatedRequest) {
+    return this.auth.disableUser(id, request.currentUser.id);
   }
 }

@@ -4,7 +4,7 @@ export const AUTH_FIELD = { USERNAME: "username", PASSWORD: "password", ROLE: "r
 export const ACCOUNT_INPUT = {
   USERNAME_MIN: 3,
   USERNAME_MAX: 64,
-  PASSWORD_MIN: 12,
+  PASSWORD_MIN: 6,
   PASSWORD_MAX: 128,
 } as const;
 

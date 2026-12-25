@@ -77,11 +77,66 @@ const accountsRoute = createRoute({
   component: lazyRouteComponent(() => import("@/features/auth/accounts-page")),
 });
 
+const projectsRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: ROUTE.PROJECTS,
+  component: lazyRouteComponent(() => import("@/features/delivery/projects-page"), "ProjectsPage"),
+});
+const projectRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: ROUTE.PROJECT,
+  component: lazyRouteComponent(() => import("@/features/delivery/projects-page"), "ProjectPage"),
+});
+const applicationRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: ROUTE.APPLICATION,
+  component: lazyRouteComponent(
+    () => import("@/features/delivery/projects-page"),
+    "ApplicationPage",
+  ),
+});
+const hostsRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: ROUTE.HOSTS,
+  beforeLoad: ({ context }) => {
+    if (context.user.role !== ROLE.ADMIN) throw redirect({ to: ROUTE.STATUS, replace: true });
+  },
+  component: lazyRouteComponent(() => import("@/features/delivery/hosts-page"), "HostsPage"),
+});
+const hostRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: ROUTE.HOST,
+  beforeLoad: ({ context }) => {
+    if (context.user.role !== ROLE.ADMIN) throw redirect({ to: ROUTE.STATUS, replace: true });
+  },
+  component: lazyRouteComponent(() => import("@/features/delivery/hosts-page"), "HostPage"),
+});
+const releasesRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: ROUTE.RELEASES,
+  component: lazyRouteComponent(() => import("@/features/delivery/releases-page"), "ReleasesPage"),
+});
+const releaseRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: ROUTE.RELEASE,
+  component: lazyRouteComponent(() => import("@/features/delivery/releases-page"), "ReleasePage"),
+});
+
 export const router = createRouter({
   routeTree: rootRoute.addChildren([
     indexRoute,
     loginRoute,
-    workspaceRoute.addChildren([statusRoute, accountsRoute]),
+    workspaceRoute.addChildren([
+      statusRoute,
+      accountsRoute,
+      projectsRoute,
+      projectRoute,
+      applicationRoute,
+      hostsRoute,
+      hostRoute,
+      releasesRoute,
+      releaseRoute,
+    ]),
   ]),
 });
 

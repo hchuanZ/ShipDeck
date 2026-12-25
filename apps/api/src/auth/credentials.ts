@@ -1,7 +1,7 @@
 import { Algorithm, hash, verify } from "@node-rs/argon2";
 
 const usernamePattern = /^[a-z0-9][a-z0-9._-]{2,63}$/;
-export const PASSWORD_MIN_LENGTH = 12;
+export const PASSWORD_MIN_LENGTH = 6;
 export const PASSWORD_MAX_LENGTH = 128;
 
 export function normalizeUsername(input: unknown): string | undefined {
