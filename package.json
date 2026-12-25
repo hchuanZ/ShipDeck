@@ -1,0 +1,13 @@
+{
+  "name": "shipdeck",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@10.33.2",
+  "engines": { "node": ">=24.11.0 <25" },
+  "scripts": {
+    "build": "pnpm -r build",
+    "dev:api": "pnpm --filter @shipdeck/api dev",
+    "dev:web": "pnpm --filter @shipdeck/web dev",
+    "db:migrate": "pnpm --filter @shipdeck/api build && pnpm --filter @shipdeck/api db:migrate"
+  }
+}
