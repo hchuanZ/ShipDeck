@@ -1,7 +1,7 @@
 x-shipdeck: &shipdeck
   image: ${SHIPDECK_IMAGE:-shipdeck:local}
   pull_policy: never
-  environment:
+  environment: &shipdeck-db
     POSTGRES_HOST: db
     POSTGRES_PORT: '5432'
     POSTGRES_USER: ${POSTGRES_USER:-shipdeck}
@@ -34,6 +34,11 @@ services:
   app:
     <<: *shipdeck
     build: .
+    environment:
+      <<: *shipdeck-db
+      SHIPDECK_SESSION_SECRET: ${SHIPDECK_SESSION_SECRET:?Set SHIPDECK_SESSION_SECRET in .env}
+      SHIPDECK_COOKIE_SECURE: ${SHIPDECK_COOKIE_SECURE:-false}
+      SHIPDECK_PROXY_HOPS: ${SHIPDECK_PROXY_HOPS:-0}
     restart: unless-stopped
     depends_on:
       db:

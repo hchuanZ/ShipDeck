@@ -2,14 +2,40 @@ import "reflect-metadata";
 import { Logger } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
-import { resolve } from "node:path";
+import type { NextFunction, Request, Response } from "express";
+import { existsSync } from "node:fs";
+import { extname, resolve } from "node:path";
 import { AppModule } from "./app.module.js";
+import { API_PREFIX } from "./auth/auth.constants.js";
+import { installSessionMiddleware } from "./auth/session.middleware.js";
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
   app.enableShutdownHooks();
-  app.setGlobalPrefix("api");
-  app.useStaticAssets(resolve(import.meta.dirname, "../public"));
+  app.setGlobalPrefix(API_PREFIX);
+  installSessionMiddleware(app);
+  const publicDirectory = resolve(import.meta.dirname, "../public");
+  const indexFile = resolve(publicDirectory, "index.html");
+  app.useStaticAssets(publicDirectory);
+  if (existsSync(indexFile)) {
+    app.use((request: Request, response: Response, next: NextFunction) => {
+      const path = request.path.toLowerCase();
+      const isDocumentMethod = request.method === "GET" || request.method === "HEAD";
+      const apiPath = `/${API_PREFIX}`;
+      const isApiPath = path === apiPath || path.startsWith(`${apiPath}/`);
+      const isAssetPath = path === "/assets" || path.startsWith("/assets/") || extname(path) !== "";
+      if (!isDocumentMethod || isApiPath || isAssetPath) {
+        next();
+        return;
+      }
+      response.vary("Accept");
+      if (!request.accepts("html")) {
+        next();
+        return;
+      }
+      response.sendFile(indexFile);
+    });
+  }
   const host = process.env.NODE_ENV === "production" ? "0.0.0.0" : "127.0.0.1";
   await app.listen(Number(process.env.PORT ?? 3401), host);
 }

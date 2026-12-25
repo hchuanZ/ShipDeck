@@ -3,8 +3,10 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { loadEnvFile } from "node:process";
 import { DataSource, type DataSourceOptions } from "typeorm";
+import { User } from "../auth/user.entity.js";
 import { Project } from "../projects/project.entity.js";
 import { CreateProjects1766400000000 } from "./migrations/1766400000000-create-projects.js";
+import { CreateAuth1766400100000 } from "./migrations/1766400100000-create-auth.js";
 
 const localEnvFile = resolve(import.meta.dirname, "../../../../.env");
 if (process.env.NODE_ENV !== "production" && existsSync(localEnvFile)) {
@@ -23,8 +25,8 @@ export const databaseOptions = {
   username: process.env.POSTGRES_USER ?? "shipdeck",
   password,
   database: process.env.POSTGRES_DB ?? "shipdeck",
-  entities: [Project],
-  migrations: [CreateProjects1766400000000],
+  entities: [Project, User],
+  migrations: [CreateProjects1766400000000, CreateAuth1766400100000],
   synchronize: false,
 } satisfies DataSourceOptions;
 
