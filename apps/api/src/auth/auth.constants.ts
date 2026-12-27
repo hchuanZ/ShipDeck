@@ -6,6 +6,7 @@ export const AUTH_PATH = {
   me: "me",
   logout: "logout",
   users: "users",
+  options: "options",
   disable: "disable",
 } as const;
 

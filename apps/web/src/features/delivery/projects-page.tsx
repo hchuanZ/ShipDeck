@@ -1,9 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { Pencil, Plus } from "lucide-react";
+import { Fragment } from "react";
 import { CancelDialog, ManagementDialog, managementDate } from "@/components/management-dialog";
-import { accountsQuery, ROLE, sessionQuery, writeApi } from "@/features/auth/auth-api";
-import { ROUTE } from "@/routes";
 import { Button } from "@/components/ui/button";
 import {
   Table,
@@ -13,6 +12,8 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { accountOptionsQuery, ROLE, sessionQuery, writeApi } from "@/features/auth/auth-api";
+import { ROUTE } from "@/routes";
 import {
   BIND_ADDRESS,
   DELIVERY_API,
@@ -22,9 +23,11 @@ import {
   deliveryQuery,
   environmentLabel,
   isPendingRelease,
+  PAGE_SIZE,
+  usePagedQuery,
   type ApplicationDetail,
   type Environment,
-  type Host,
+  type HostOption,
   type Project,
   type ProjectDetail,
   type ProjectListEntry,
@@ -34,9 +37,12 @@ import {
   DeliveryForm,
   ErrorText,
   Field,
+  LoadError,
   Loading,
   PageTitle,
+  Pager,
   Panel,
+  RemoveDialog,
   SelectField,
   StatusBadge,
   targetAddress,
@@ -46,7 +52,7 @@ import {
 const linkClass = "font-medium underline-offset-4 hover:underline";
 
 export function ProjectsPage() {
-  const projects = useQuery(deliveryQuery<ProjectListEntry[]>(DELIVERY_API.projects));
+  const projects = usePagedQuery<ProjectListEntry>(DELIVERY_API.projects);
   const session = useQuery(sessionQuery);
   const admin = session.data?.role === ROLE.ADMIN;
   const columnCount = admin ? 6 : 5;
@@ -56,7 +62,6 @@ export function ProjectsPage() {
         <PageTitle title="项目管理" description="管理项目成员、应用与测试和生产环境。" />
         {admin && <ProjectDialog />}
       </div>
-      <ErrorText error={projects.error} />
       <Table aria-label="项目列表">
         <TableHeader>
           <TableRow>
@@ -76,14 +81,21 @@ export function ProjectsPage() {
               </TableCell>
             </TableRow>
           )}
-          {projects.data?.length === 0 && (
+          {projects.isError && (
+            <TableRow>
+              <TableCell colSpan={columnCount}>
+                <LoadError error={projects.error} onRetry={() => void projects.refetch()} />
+              </TableCell>
+            </TableRow>
+          )}
+          {projects.data?.items.length === 0 && (
             <TableRow>
               <TableCell colSpan={columnCount} className="text-muted-foreground">
                 暂无可访问的项目。
               </TableCell>
             </TableRow>
           )}
-          {projects.data?.map((project) => (
+          {projects.data?.items.map((project) => (
             <TableRow key={project.id}>
               <TableCell>
                 <Link
@@ -108,13 +120,30 @@ export function ProjectsPage() {
               </TableCell>
               {admin && (
                 <TableCell className="text-right">
-                  <ProjectDialog project={project} />
+                  <div className="flex justify-end gap-1">
+                    <ProjectDialog project={project} />
+                    <RemoveDialog
+                      ariaLabel={`删除项目 ${project.name}`}
+                      title="删除项目"
+                      description={`删除 ${project.name} 后，项目下的应用和部署目标一并移除，发布记录不再显示。主机上正在运行的容器不受影响。`}
+                      confirm="删除项目"
+                      action={() => writeApi(DELIVERY_API.project(project.id), undefined, "DELETE")}
+                    />
+                  </div>
                 </TableCell>
               )}
             </TableRow>
           ))}
         </TableBody>
       </Table>
+      {projects.data && (
+        <Pager
+          page={projects.page}
+          pageSize={PAGE_SIZE}
+          total={projects.data.total}
+          onChange={projects.setPage}
+        />
+      )}
     </div>
   );
 }
@@ -178,11 +207,11 @@ function ProjectDialog({ project }: { project?: Project }) {
 }
 
 function Membership({ project, admin }: { project: ProjectDetail; admin: boolean }) {
-  const accounts = useQuery({ ...accountsQuery, enabled: admin });
+  const accounts = useQuery({ ...accountOptionsQuery, enabled: admin });
   const action = useDeliveryAction();
   const candidates =
     accounts.data?.filter(
-      (account) => account.active && !project.members.some((member) => member.id === account.id),
+      (account) => !project.members.some((member) => member.id === account.id),
     ) ?? [];
   return (
     <Panel title="项目成员">
@@ -237,12 +266,43 @@ function Membership({ project, admin }: { project: ProjectDetail; admin: boolean
   );
 }
 
+function RemoveApplication({
+  projectId,
+  applicationId,
+  name,
+  onRemoved,
+}: {
+  projectId: string;
+  applicationId: number;
+  name: string;
+  onRemoved?: () => Promise<void>;
+}) {
+  return (
+    <RemoveDialog
+      ariaLabel={`删除应用 ${name}`}
+      title="删除应用"
+      description={`删除 ${name} 后，它的部署目标一并移除，发布记录不再显示。主机上正在运行的容器不受影响。`}
+      confirm="删除应用"
+      action={async () => {
+        await writeApi(DELIVERY_API.application(projectId, applicationId), undefined, "DELETE");
+        await onRemoved?.();
+      }}
+    />
+  );
+}
+
 export function ProjectPage() {
   const { projectId } = useParams({ from: "/workspace/projects/$projectId" });
   const project = useQuery(deliveryQuery<ProjectDetail>(DELIVERY_API.project(projectId)));
   const session = useQuery(sessionQuery);
   const data = project.data;
-  if (!data) return project.isPending ? <Loading /> : <ErrorText error={project.error} />;
+  if (!data) {
+    return project.isPending ? (
+      <Loading />
+    ) : (
+      <LoadError error={project.error} onRetry={() => void project.refetch()} />
+    );
+  }
   const admin = session.data?.role === ROLE.ADMIN;
   return (
     <div className="space-y-6">
@@ -260,24 +320,29 @@ export function ProjectPage() {
           )}
           <ul className="divide-y divide-border">
             {data.applications.map((app) => (
-              <li key={app.id} className="space-y-1 py-3">
-                <Link
-                  className={linkClass}
-                  to={ROUTE.APPLICATION}
-                  params={{ projectId, applicationId: String(app.id) }}
-                >
-                  {app.name}
-                </Link>
-                <p className="text-xs text-muted-foreground">
-                  {data.environments
-                    .map(({ id, kind }) => {
-                      const target = data.targets.find(
-                        (item) => item.applicationId === app.id && item.environmentId === id,
-                      );
-                      return `${environmentLabel[kind]}：${target?.currentImage ?? (target ? "待发布" : "未配置")}`;
-                    })
-                    .join(" · ")}
-                </p>
+              <li key={app.id} className="flex items-center justify-between gap-3 py-3">
+                <div className="min-w-0 space-y-1">
+                  <Link
+                    className={linkClass}
+                    to={ROUTE.APPLICATION}
+                    params={{ projectId, applicationId: String(app.id) }}
+                  >
+                    {app.name}
+                  </Link>
+                  <p className="text-xs text-muted-foreground">
+                    {data.environments
+                      .map(({ id, kind }) => {
+                        const target = data.targets.find(
+                          (item) => item.applicationId === app.id && item.environmentId === id,
+                        );
+                        return `${environmentLabel[kind]}：${target?.currentImage ?? (target ? "待发布" : "未配置")}`;
+                      })
+                      .join(" · ")}
+                  </p>
+                </div>
+                {admin && (
+                  <RemoveApplication projectId={projectId} applicationId={app.id} name={app.name} />
+                )}
               </li>
             ))}
           </ul>
@@ -308,7 +373,7 @@ function TargetEditor({
   application: ApplicationDetail;
   environment: Environment;
   target?: Target;
-  hosts: Host[];
+  hosts: HostOption[];
 }) {
   const suffix = environment.kind;
   return (
@@ -322,55 +387,58 @@ function TargetEditor({
         });
       }}
     >
-      <SelectField
-        key={target?.hostId}
-        name="hostId"
-        label="Docker 主机"
-        defaultValue={target ? String(target.hostId) : undefined}
-        items={hosts.map((host) => ({
-          value: String(host.id),
-          label: `${host.name} · ${host.address}`,
-        }))}
-      />
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Field
-          id={`host-port-${suffix}`}
-          name="hostPort"
-          label="主机入口端口"
-          type="number"
-          required
-          min={1}
-          max={65535}
-          defaultValue={target?.hostPort}
+      {/* Remount the fields, not the form, when the target changes so stale values go and the result notice stays. */}
+      <Fragment key={target?.id ?? "new"}>
+        <SelectField
+          key={target?.hostId}
+          name="hostId"
+          label="Docker 主机"
+          defaultValue={target ? String(target.hostId) : undefined}
+          items={hosts.map((host) => ({
+            value: String(host.id),
+            label: `${host.name} · ${host.address}`,
+          }))}
         />
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field
+            id={`host-port-${suffix}`}
+            name="hostPort"
+            label="主机入口端口"
+            type="number"
+            required
+            min={1}
+            max={65535}
+            defaultValue={target?.hostPort}
+          />
+          <Field
+            id={`container-port-${suffix}`}
+            name="containerPort"
+            label="容器监听端口"
+            type="number"
+            required
+            min={1}
+            max={65535}
+            defaultValue={target?.containerPort ?? 80}
+          />
+        </div>
         <Field
-          id={`container-port-${suffix}`}
-          name="containerPort"
-          label="容器监听端口"
-          type="number"
+          id={`health-path-${suffix}`}
+          name="healthPath"
+          label="HTTP 健康检查路径"
           required
-          min={1}
-          max={65535}
-          defaultValue={target?.containerPort ?? 80}
+          maxLength={180}
+          defaultValue={target?.healthPath ?? "/"}
         />
-      </div>
-      <Field
-        id={`health-path-${suffix}`}
-        name="healthPath"
-        label="HTTP 健康检查路径"
-        required
-        maxLength={180}
-        defaultValue={target?.healthPath ?? "/"}
-      />
-      <SelectField
-        name="bindAddress"
-        label="入口绑定"
-        defaultValue={target?.bindAddress}
-        items={[
-          { value: BIND_ADDRESS.LOCAL, label: "主机回环地址（可通过 SSH 隧道访问）" },
-          { value: BIND_ADDRESS.NETWORK, label: "主机所有网卡" },
-        ]}
-      />
+        <SelectField
+          name="bindAddress"
+          label="入口绑定"
+          defaultValue={target?.bindAddress}
+          items={[
+            { value: BIND_ADDRESS.LOCAL, label: "主机回环地址（可通过 SSH 隧道访问）" },
+            { value: BIND_ADDRESS.NETWORK, label: "主机所有网卡" },
+          ]}
+        />
+      </Fragment>
     </DeliveryForm>
   );
 }
@@ -384,12 +452,13 @@ function EnvironmentPanel({
   application: ApplicationDetail;
   environment: Environment;
   admin: boolean;
-  hosts: Host[];
+  hosts: HostOption[];
 }) {
   const target = application.targets.find((item) => item.environmentId === environment.id);
   const navigate = useNavigate();
+  const kind = environmentLabel[environment.kind];
   return (
-    <Panel title={environmentLabel[environment.kind]}>
+    <Panel title={kind}>
       {target ? (
         <div className="space-y-1 text-sm">
           <p className="font-medium">{target.hostName}</p>
@@ -410,6 +479,22 @@ function EnvironmentPanel({
                 当前发布记录
               </Link>
             </p>
+          )}
+          {admin && (
+            <RemoveDialog
+              ariaLabel={`移除${kind}环境的部署目标`}
+              label="移除部署目标"
+              title="移除部署目标"
+              description={`移除${kind}环境的部署目标后，该环境恢复为未配置，可以重新绑定。主机上正在运行的入口和容器不会停止，仍占用 ${target.bindAddress}:${target.hostPort}。`}
+              confirm="移除目标"
+              action={() =>
+                writeApi(
+                  DELIVERY_API.target(application.project.id, application.id, target.id),
+                  undefined,
+                  "DELETE",
+                )
+              }
+            />
           )}
         </div>
       ) : (
@@ -434,7 +519,7 @@ function EnvironmentPanel({
             <p className="text-sm text-muted-foreground">发布任务进行中，可在发布记录查看进度。</p>
           ) : (
             <DeliveryForm
-              submit={`发布到${environmentLabel[environment.kind]}`}
+              submit={`发布到${kind}`}
               action={async (fields) => {
                 const release = await writeApi<{ id: string }>(
                   DELIVERY_API.deploy(target.id),
@@ -472,6 +557,7 @@ export function ApplicationPage() {
     from: "/workspace/projects/$projectId/applications/$applicationId",
   });
   const session = useQuery(sessionQuery);
+  const navigate = useNavigate();
   const admin = session.data?.role === ROLE.ADMIN;
   const application = useQuery({
     ...deliveryQuery<ApplicationDetail>(DELIVERY_API.application(projectId, applicationId)),
@@ -480,9 +566,15 @@ export function ApplicationPage() {
         ? 1000
         : false,
   });
-  const hosts = useQuery({ ...deliveryQuery<Host[]>(DELIVERY_API.hosts), enabled: admin });
+  const hosts = useQuery({ ...deliveryQuery<HostOption[]>(DELIVERY_API.hostOptions), enabled: admin });
   const data = application.data;
-  if (!data) return application.isPending ? <Loading /> : <ErrorText error={application.error} />;
+  if (!data) {
+    return application.isPending ? (
+      <Loading />
+    ) : (
+      <LoadError error={application.error} onRetry={() => void application.refetch()} />
+    );
+  }
   return (
     <div className="space-y-6">
       <Link
@@ -492,7 +584,17 @@ export function ApplicationPage() {
       >
         {data.project.name}
       </Link>
-      <PageTitle title={data.name} description="按环境配置部署目标并发布已有 Docker 镜像。" />
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <PageTitle title={data.name} description="按环境配置部署目标并发布已有 Docker 镜像。" />
+        {admin && (
+          <RemoveApplication
+            projectId={projectId}
+            applicationId={data.id}
+            name={data.name}
+            onRemoved={() => navigate({ to: ROUTE.PROJECT, params: { projectId } })}
+          />
+        )}
+      </div>
       <ErrorText error={hosts.error} />
       <div className="grid items-start gap-5 lg:grid-cols-2">
         {data.environments.map((environment) => (

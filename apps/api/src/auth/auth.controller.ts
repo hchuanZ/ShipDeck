@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Header, HttpCode, Param, ParseIntPipe, Patch, Post, Req, Res } from "@nestjs/common";
+import { Body, Controller, Get, Header, HttpCode, Param, ParseIntPipe, Patch, Post, Query, Req, Res } from "@nestjs/common";
 import type { Request, Response } from "express";
 import { randomBytes } from "node:crypto";
 import { type AuthenticatedRequest, Public, RequireRole } from "./auth-access.js";
@@ -60,8 +60,14 @@ export class UsersController {
 
   @Get()
   @Header("Cache-Control", "no-store")
-  list() {
-    return this.auth.listUsers();
+  list(@Query() query: unknown) {
+    return this.auth.listUsers(query);
+  }
+
+  @Get(AUTH_PATH.options)
+  @Header("Cache-Control", "no-store")
+  options() {
+    return this.auth.accountOptions();
   }
 
   @Post()

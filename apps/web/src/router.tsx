@@ -74,7 +74,7 @@ const accountsRoute = createRoute({
   beforeLoad: ({ context }) => {
     if (context.user.role !== ROLE.ADMIN) throw redirect({ to: ROUTE.STATUS, replace: true });
   },
-  component: lazyRouteComponent(() => import("@/features/auth/accounts-page")),
+  component: lazyRouteComponent(() => import("@/features/auth/accounts-page"), "AccountsPage"),
 });
 
 const projectsRoute = createRoute({

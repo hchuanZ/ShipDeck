@@ -11,22 +11,26 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { PAGE_SIZE, usePagedQuery } from "@/features/delivery/delivery-api";
 import {
+  ConfirmDialog,
   DeliveryForm,
-  ErrorText,
   Field,
+  LoadError,
   Loading,
   PageTitle,
+  Pager,
   SelectField,
 } from "@/features/delivery/delivery-ui";
 import {
-  accountsQuery,
+  type Account,
+  accountsKey,
+  AUTH_API,
   createAccount,
   disableAccount,
   ROLE,
   roleLabel,
   sessionQuery,
-  type Account,
   updateAccount,
 } from "./auth-api";
 import { ACCOUNT_INPUT, AUTH_FIELD } from "./credential-form";
@@ -85,7 +89,7 @@ function AccountDialog({ account, self = false }: { account?: Account; self?: bo
                 password: typeof password === "string" ? password : "",
               });
             }
-            await client.invalidateQueries({ queryKey: accountsQuery.queryKey });
+            await client.invalidateQueries({ queryKey: accountsKey });
             close();
           }}
         >
@@ -129,7 +133,14 @@ function AccountDialog({ account, self = false }: { account?: Account; self?: bo
 function DisableAccountDialog({ account }: { account: Account }) {
   const client = useQueryClient();
   return (
-    <ManagementDialog
+    <ConfirmDialog
+      title="停用账号"
+      description={`停用 ${account.username} 后，该账号无法登录，现有会话会失效。`}
+      confirm="确认停用"
+      action={async () => {
+        await disableAccount(account.id);
+        await client.invalidateQueries({ queryKey: accountsKey });
+      }}
       trigger={
         <Button
           type="button"
@@ -140,29 +151,12 @@ function DisableAccountDialog({ account }: { account: Account }) {
           停用
         </Button>
       }
-      title="停用账号"
-      description={`停用 ${account.username} 后，该账号无法登录，现有会话会失效。`}
-    >
-      {(close) => (
-        <DeliveryForm
-          submit="确认停用"
-          destructive
-          cancel={<CancelDialog />}
-          action={async () => {
-            await disableAccount(account.id);
-            await client.invalidateQueries({ queryKey: accountsQuery.queryKey });
-            close();
-          }}
-        >
-          {null}
-        </DeliveryForm>
-      )}
-    </ManagementDialog>
+    />
   );
 }
 
-export default function AccountsPage() {
-  const accounts = useQuery(accountsQuery);
+export function AccountsPage() {
+  const accounts = usePagedQuery<Account>(AUTH_API.users, { scope: accountsKey });
   const session = useQuery(sessionQuery);
   return (
     <div className="space-y-5 md:space-y-6">
@@ -170,7 +164,6 @@ export default function AccountsPage() {
         <PageTitle title="账号管理" description="管理平台账号、角色和登录状态。" />
         <AccountDialog />
       </div>
-      <ErrorText error={accounts.error} />
       <Table aria-label="平台账号">
         <TableHeader>
           <TableRow>
@@ -192,24 +185,18 @@ export default function AccountsPage() {
           {accounts.isError && (
             <TableRow>
               <TableCell colSpan={5}>
-                <Button
-                  variant="outline"
-                  className="min-h-11"
-                  onClick={() => void accounts.refetch()}
-                >
-                  重新加载
-                </Button>
+                <LoadError error={accounts.error} onRetry={() => void accounts.refetch()} />
               </TableCell>
             </TableRow>
           )}
-          {accounts.data?.length === 0 && (
+          {accounts.data?.items.length === 0 && (
             <TableRow>
               <TableCell colSpan={5} className="text-muted-foreground">
                 暂无账号。
               </TableCell>
             </TableRow>
           )}
-          {accounts.data?.map((account) => (
+          {accounts.data?.items.map((account) => (
             <TableRow key={account.id}>
               <TableCell className="font-medium">
                 {account.username}
@@ -244,6 +231,14 @@ export default function AccountsPage() {
           ))}
         </TableBody>
       </Table>
+      {accounts.data && (
+        <Pager
+          page={accounts.page}
+          pageSize={PAGE_SIZE}
+          total={accounts.data.total}
+          onChange={accounts.setPage}
+        />
+      )}
     </div>
   );
 }

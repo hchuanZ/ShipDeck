@@ -74,7 +74,7 @@ export function LoginPage() {
             交付工作台
           </p>
           <p className="text-sm text-neutral-200 lg:text-base">
-            在一个地方管理项目、构建与环境发布。
+            一站式管理项目、代码、构建与环境发布。
           </p>
         </div>
       </aside>

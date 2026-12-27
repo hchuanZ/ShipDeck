@@ -12,16 +12,20 @@ import {
   environmentLabel,
   imageSourceLabel,
   isPendingRelease,
-  type Project,
+  PAGE_SIZE,
+  usePagedQuery,
   type ProjectDetail,
+  type ProjectOption,
   type Release,
   type ReleaseDetail,
 } from "./delivery-api";
 import {
   DeliveryForm,
   ErrorText,
+  LoadError,
   Loading,
   PageTitle,
+  Pager,
   Panel,
   SelectField,
   StatusBadge,
@@ -37,23 +41,33 @@ function selected(value: FormDataEntryValue | undefined): string {
   return typeof value === "string" ? value : ALL;
 }
 
+function optional(value: string): string | undefined {
+  return value === ALL ? undefined : value;
+}
+
 export function ReleasesPage() {
   const [filters, setFilters] = useState({ projectId: ALL, applicationId: ALL, kind: ALL });
-  const projects = useQuery(deliveryQuery<Project[]>(DELIVERY_API.projects));
+  const projects = useQuery(deliveryQuery<ProjectOption[]>(DELIVERY_API.projectOptions));
   const project = useQuery({
     ...deliveryQuery<ProjectDetail>(DELIVERY_API.project(filters.projectId)),
     enabled: filters.projectId !== ALL,
   });
-  const query = new URLSearchParams(Object.entries(filters).filter(([, value]) => value !== ALL));
-  const releases = useQuery({
-    ...deliveryQuery<Release[]>(`${DELIVERY_API.releases}?${query}`),
-    refetchInterval: (result) =>
-      result.state.data?.some(({ status }) => isPendingRelease(status)) ? releasePoll : false,
+  const releases = usePagedQuery<Release>(DELIVERY_API.releases, {
+    query: {
+      projectId: optional(filters.projectId),
+      applicationId: optional(filters.applicationId),
+      kind: optional(filters.kind),
+    },
+    polling: {
+      every: releasePoll,
+      when: ({ items }) => items.some(({ status }) => isPendingRelease(status)),
+    },
   });
   return (
     <div className="space-y-6">
       <PageTitle title="发布记录" description="查看部署进度、运行镜像和历史回滚。" />
       <Panel title="按项目、应用和环境筛选">
+        <LoadError error={projects.error} onRetry={() => void projects.refetch()} />
         <DeliveryForm
           submit="应用筛选"
           action={async (fields) => {
@@ -63,6 +77,7 @@ export function ReleasesPage() {
               applicationId: projectId === filters.projectId ? selected(fields.applicationId) : ALL,
               kind: selected(fields.kind),
             });
+            releases.setPage(1);
           }}
         >
           <div className="grid gap-3 sm:grid-cols-3">
@@ -106,12 +121,12 @@ export function ReleasesPage() {
       </Panel>
       <Panel title="最近发布">
         {releases.isPending && <Loading />}
-        <ErrorText error={releases.error} />
-        {releases.data?.length === 0 && (
+        <LoadError error={releases.error} onRetry={() => void releases.refetch()} />
+        {releases.data?.items.length === 0 && (
           <p className="text-sm text-muted-foreground">没有符合条件的发布。</p>
         )}
         <ul className="divide-y divide-border">
-          {releases.data?.map((release) => (
+          {releases.data?.items.map((release) => (
             <li key={release.id} className="flex items-start justify-between gap-3 py-3">
               <div className="min-w-0 space-y-1">
                 <Link
@@ -131,6 +146,14 @@ export function ReleasesPage() {
           ))}
         </ul>
       </Panel>
+      {releases.data && (
+        <Pager
+          page={releases.page}
+          pageSize={PAGE_SIZE}
+          total={releases.data.total}
+          onChange={releases.setPage}
+        />
+      )}
     </div>
   );
 }
@@ -152,7 +175,13 @@ export function ReleasePage() {
     enabled: showOutput && Boolean(release.data?.current),
   });
   const data = release.data;
-  if (!data) return release.isPending ? <Loading /> : <ErrorText error={release.error} />;
+  if (!data) {
+    return release.isPending ? (
+      <Loading />
+    ) : (
+      <LoadError error={release.error} onRetry={() => void release.refetch()} />
+    );
+  }
   const canRollback =
     (session.data?.role === ROLE.ADMIN || data.kind === ENVIRONMENT.TEST) &&
     data.status === RELEASE_STATUS.SUCCEEDED &&

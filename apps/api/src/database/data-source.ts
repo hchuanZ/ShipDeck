@@ -9,6 +9,7 @@ import { CreateProjects1766400000000 } from "./migrations/1766400000000-create-p
 import { CreateAuth1766400100000 } from "./migrations/1766400100000-create-auth.js";
 import { CreateDelivery1766400200000 } from "./migrations/1766400200000-create-delivery.js";
 import { AddReleaseSource1766400300000 } from "./migrations/1766400300000-add-release-source.js";
+import { AddSoftDelete1766400400000 } from "./migrations/1766400400000-add-soft-delete.js";
 
 const localEnvFile = resolve(import.meta.dirname, "../../../../.env");
 if (process.env.NODE_ENV !== "production" && existsSync(localEnvFile)) {
@@ -28,7 +29,10 @@ export const databaseOptions = {
   password,
   database: process.env.POSTGRES_DB ?? "shipdeck",
   entities: [Project, User],
-  migrations: [CreateProjects1766400000000, CreateAuth1766400100000, CreateDelivery1766400200000, AddReleaseSource1766400300000],
+  migrations: [
+    CreateProjects1766400000000, CreateAuth1766400100000, CreateDelivery1766400200000, AddReleaseSource1766400300000,
+    AddSoftDelete1766400400000,
+  ],
   synchronize: false,
 } satisfies DataSourceOptions;
 

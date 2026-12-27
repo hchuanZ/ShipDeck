@@ -1,11 +1,12 @@
 import { BadRequestException } from "@nestjs/common";
+import { field, positiveInt, textField } from "../validation.js";
 
 export const ENVIRONMENT = { TEST: "test", PRODUCTION: "production" } as const;
 export const RELEASE_STATUS = { QUEUED: "queued", RUNNING: "running", SUCCEEDED: "succeeded", FAILED: "failed" } as const;
 export const IMAGE_SOURCE = { REGISTRY: "registry", LOCAL: "local" } as const;
 export const BIND_ADDRESS = { LOCAL: "127.0.0.1", NETWORK: "0.0.0.0" } as const;
 export const DELIVERY_PATH = {
-  PROJECTS: "projects", HOSTS: "hosts", RELEASES: "releases", MEMBERS: "members",
+  PROJECTS: "projects", HOSTS: "hosts", RELEASES: "releases", MEMBERS: "members", OPTIONS: "options",
   APPLICATIONS: "applications", TARGETS: "targets", CHECK: "check", ROLLBACK: "rollback", OUTPUT: "output",
 } as const;
 export const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
@@ -23,27 +24,6 @@ export type Target = TargetConfig & {
   kind: EnvironmentKind; currentReleaseId: string | null; hostName: string; hostAddress: string;
   currentImage: string | null; latestStatus: ReleaseStatus | null;
 };
-
-export function field(input: unknown, key: string): unknown {
-  return input && typeof input === "object" ? (input as Record<string, unknown>)[key] : undefined;
-}
-
-export function textField(input: unknown, key: string, label: string, max: number, pattern?: RegExp): string {
-  const value = field(input, key);
-  const text = typeof value === "string" ? value.trim() : "";
-  if (!text || text.length > max || (pattern && !pattern.test(text))) {
-    throw new BadRequestException(`${label}格式不正确。`);
-  }
-  return text;
-}
-
-export function positiveInt(input: unknown, label: string, max = 2_147_483_647): number {
-  const number = typeof input === "string" && /^\d+$/.test(input) ? Number(input) : input;
-  if (typeof number !== "number" || !Number.isInteger(number) || number < 1 || number > max) {
-    throw new BadRequestException(`${label}须为 1–${max} 的整数。`);
-  }
-  return number;
-}
 
 export function imageReference(input: unknown): string {
   return textField(input, "image", "镜像地址", 400, /^[a-z0-9][a-zA-Z0-9_./:-]*(?:@sha256:[0-9a-f]{64})?$/);

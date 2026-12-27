@@ -1,15 +1,27 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { Trash2 } from "lucide-react";
 import {
   createContext,
   type ComponentProps,
   type FormEvent,
+  type ReactElement,
   type ReactNode,
   useContext,
   useState,
 } from "react";
+import { CancelDialog, ManagementDialog } from "@/components/management-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  Pagination,
+  PaginationContent,
+  PaginationEllipsis,
+  PaginationItem,
+  PaginationLink,
+  PaginationNext,
+  PaginationPrevious,
+} from "@/components/ui/pagination";
 import { PasswordInput } from "@/components/ui/password-input";
 import {
   Select,
@@ -47,12 +59,29 @@ export function PageTitle({ title, description }: { title: string; description?:
   );
 }
 
+function failureMessage(error: unknown) {
+  return error instanceof Error ? error.message : "操作失败，请稍后重试。";
+}
+
 export function ErrorText({ error }: { error: unknown }) {
   if (!error) return null;
   return (
     <p className="break-words text-sm text-status-error" role="alert">
-      {error instanceof Error ? error.message : "操作失败，请稍后重试。"}
+      {failureMessage(error)}
     </p>
+  );
+}
+
+/** A failed read together with a way to try it again. */
+export function LoadError({ error, onRetry }: { error: unknown; onRetry: () => void }) {
+  if (!error) return null;
+  return (
+    <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-status-error">
+      <span className="break-words">{failureMessage(error)}</span>
+      <Button type="button" variant="outline" className="min-h-11" onClick={onRetry}>
+        重新加载
+      </Button>
+    </div>
   );
 }
 
@@ -264,4 +293,135 @@ export function targetAddress(host: string, port: number, bindAddress: string) {
   return bindAddress === BIND_ADDRESS.LOCAL
     ? `服务器回环 ${BIND_ADDRESS.LOCAL}:${port}`
     : `http://${host}:${port}`;
+}
+
+/** The first and last page, the pages next to the current one, and gaps for everything between. */
+function pageItems(current: number, pages: number): (number | "gap")[] {
+  return Array.from({ length: pages }, (_, index) => index + 1)
+    .filter((number) => number === 1 || number === pages || Math.abs(number - current) <= 1)
+    .flatMap((number, index, kept) =>
+      index > 0 && number - kept[index - 1] > 1 ? ["gap" as const, number] : [number],
+    );
+}
+
+export function Pager({
+  page,
+  pageSize,
+  total,
+  onChange,
+}: {
+  page: number;
+  pageSize: number;
+  total: number;
+  onChange: (page: number) => void;
+}) {
+  const pages = Math.ceil(total / pageSize);
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <p className="text-sm text-muted-foreground">共 {total} 条</p>
+      {pages > 1 && (
+        <Pagination className="w-auto">
+          <PaginationContent>
+            <PaginationItem>
+              <PaginationPrevious disabled={page <= 1} onClick={() => onChange(page - 1)} />
+            </PaginationItem>
+            {pageItems(page, pages).map((item, index) => (
+              <PaginationItem key={item === "gap" ? `gap-${index}` : item}>
+                {item === "gap" ? (
+                  <PaginationEllipsis />
+                ) : (
+                  <PaginationLink
+                    isActive={item === page}
+                    aria-label={`第 ${item} 页`}
+                    onClick={() => onChange(item)}
+                  >
+                    {item}
+                  </PaginationLink>
+                )}
+              </PaginationItem>
+            ))}
+            <PaginationItem>
+              <PaginationNext disabled={page >= pages} onClick={() => onChange(page + 1)} />
+            </PaginationItem>
+          </PaginationContent>
+        </Pagination>
+      )}
+    </div>
+  );
+}
+
+/** Asks for confirmation before a destructive action, keeping failures inside the dialog. */
+export function ConfirmDialog({
+  trigger,
+  title,
+  description,
+  confirm,
+  action,
+}: {
+  trigger: ReactElement;
+  title: string;
+  description: string;
+  confirm: string;
+  action: () => Promise<void>;
+}) {
+  return (
+    <ManagementDialog trigger={trigger} title={title} description={description}>
+      {(close) => (
+        <DeliveryForm
+          submit={confirm}
+          destructive
+          cancel={<CancelDialog />}
+          action={async () => {
+            await action();
+            close();
+          }}
+        >
+          {null}
+        </DeliveryForm>
+      )}
+    </ManagementDialog>
+  );
+}
+
+/** The row-level remove action. Only render it for roles that may remove the resource. */
+export function RemoveDialog({
+  ariaLabel,
+  label = "删除",
+  title,
+  description,
+  confirm,
+  action,
+  disabledReason,
+}: {
+  ariaLabel: string;
+  label?: string;
+  title: string;
+  description: string;
+  confirm: string;
+  action: () => Promise<void>;
+  disabledReason?: string;
+}) {
+  const trigger = (
+    <Button
+      type="button"
+      variant="ghost"
+      className="min-h-11 text-muted-foreground"
+      aria-label={ariaLabel}
+      disabled={Boolean(disabledReason)}
+      title={disabledReason}
+    >
+      <Trash2 aria-hidden="true" />
+      {label}
+    </Button>
+  );
+  if (disabledReason) return trigger;
+  return (
+    <ConfirmDialog
+      title={title}
+      description={description}
+      confirm={confirm}
+      action={action}
+      trigger={trigger}
+    />
+  );
 }

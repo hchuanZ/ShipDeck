@@ -1,7 +1,7 @@
-import { Column, CreateDateColumn, Entity, PrimaryGeneratedColumn, Unique } from "typeorm";
+import { Column, CreateDateColumn, Entity, PrimaryGeneratedColumn } from "typeorm";
 
+// Uniqueness of live slugs is enforced by the partial index uq_projects_slug_active.
 @Entity("projects")
-@Unique("uq_projects_slug", ["slug"])
 export class Project {
   @PrimaryGeneratedColumn("identity")
   id!: number;
@@ -14,4 +14,7 @@ export class Project {
 
   @CreateDateColumn({ name: "created_at", type: "timestamptz" })
   createdAt!: Date;
+
+  @Column({ name: "deleted_at", type: "timestamptz", nullable: true })
+  deletedAt!: Date | null;
 }

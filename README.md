@@ -30,7 +30,7 @@ docker compose up -d --build --wait
 
 打开 [ShipDeck 登录页](http://127.0.0.1:3400/login)，或访问 [健康检查接口](http://127.0.0.1:3400/api/health)。默认监听本机。`SHIPDECK_PORT` 可用于切换宿主机端口。
 
-Compose 等 PostgreSQL 就绪后运行 `migrate`，迁移成功才启动应用。`migrate` 正常退出是预期行为。数据库保存在 `pgdata` 命名卷中。
+Compose 等 PostgreSQL 就绪后运行 `migrate`，迁移成功才启动应用。`migrate` 正常退出是预期行为。已有安装升级到新版本时使用同一命令，Compose 会先执行新增的迁移再启动应用。数据库保存在 `pgdata` 命名卷中。
 
 ```sh
 docker compose ps -a
@@ -70,6 +70,17 @@ unset first_password
 5. 在发布记录查看镜像 ID、健康检查和日志。回滚会使用成功发布时记录的本地镜像 ID 和运行配置，保留对应镜像即可从历史发布发起回滚。开发者可发布获授权项目的测试目标，生产由管理员操作。
 
 第一版面向提供 HTTP 入口的单容器应用。平台数据库的备份不包含部署密钥或主机上的应用镜像，搬迁时分别保管。 [发布方案](docs/design/platform-foundation.md)
+
+## 删除与列表
+
+管理员可以删除项目、应用和主机，或移除应用的部署目标，开发者没有删除入口。删除均为逻辑删除：数据保留在数据库中，不再出现在列表、详情和发布记录里，名称、标识、主机地址和端口可以重新使用。删除项目或应用时，会一并移除其下尚未移除的部署目标。以下情况会拒绝删除：
+
+- 项目、应用或部署目标有发布处于排队或运行中。
+- 主机仍绑定未移除的部署目标。
+
+删除不会连接目标主机，已发布版本的入口和容器会继续运行并占用端口。需要在同一主机端口上重新发布时，先在主机上清理原目标的入口容器、发布容器和网络，名称分别为 `shipdeck-<目标 ID>-proxy`、`shipdeck-release-<发布 ID>` 和 `shipdeck-<目标 ID>-net`，`docker ps --filter label=shipdeck.target` 可以列出 ShipDeck 创建的容器。
+
+账号、项目、主机和发布记录列表每页默认 20 条，接口接受 `page` 和 `pageSize`（上限 100），返回 `{ items, total, page, pageSize }`。下拉选择使用不分页的 `options` 接口。
 
 ## 本地开发
 

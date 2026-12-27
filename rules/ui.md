@@ -4,7 +4,7 @@ ShipDeck 是给开发者操作和排查发布的工作台。视觉方向参考 [
 
 ## 布局与视觉
 
-- 延用 [工作台布局](../apps/web/src/components/layout/workspace-layout.tsx)。桌面端使用侧栏加主内容区，窄屏保留可访问的导航和单列内容。页面开头放名称、必要上下文和一个主要操作。
+- 延用 [工作台布局](../apps/web/src/components/layout/workspace-layout.tsx)。桌面端使用侧栏加主内容区，侧栏固定在视口内，页面滚动时只有内容区移动；窄屏保留可访问的导航和单列内容。页面开头放名称、必要上下文和一个主要操作。
 - 大区域使用白色表面、浅灰底色和细边线区分。独立面板复用 `rounded-panel` 与 `shadow-panel` 的柔和边角和轻微阴影。采用 4px 间距节奏，页面主要使用 16、24、32px 的间距。
 - 主题以 [theme.css](../apps/web/src/styles/theme.css) 为准。普通文字用 `foreground`，辅助文字用 `muted-foreground`，主要操作用 `primary`。页面通过语义类复用颜色、圆角和表面，同类设计的调整集中在主题中。
 - 中文操作文案短而具体，代码、端口、时间和版本使用等宽字体。状态标签采用中性底色，成功、失败和等待用小圆点配合明确的文字区分。
@@ -14,7 +14,8 @@ ShipDeck 是给开发者操作和排查发布的工作台。视觉方向参考 [
 - `apps/web` 的页面和业务组件必须使用 [项目共享的 shadcn/ui 组件](../apps/web/src/components/ui/) 构建可见控件。按钮、输入框、下拉、复选框、弹窗、菜单和提示统一沿用 Base Nova、Lucide 和主题变量。业务页面通过组合共享组件构建界面。 [组件配置](../apps/web/components.json)
 - 缺少组件时，从 shadcn/ui 的 Base UI 版本引入，并集中放在 `apps/web/src/components/ui/`。已有组件需要尺寸或状态差异时，扩展共享变体。管理台单选下拉使用共享的 [Select 组件](../apps/web/src/components/ui/select.tsx)，菜单、高亮和选中标记均沿用主题。
 - 页面使用主题化的对话框、反馈和字段错误提示，替代原生下拉浮层、`alert()`、`confirm()`、`prompt()` 和表单校验气泡。实现共享组件时可以使用原生 HTML 保留可访问性和表单语义。文件选择等必须由浏览器或操作系统提供的交互，通过主题化入口触发。标题、链接、列表等语义 HTML 可正常使用。
-- 账号、项目、资源等管理列表以共享 [Table 组件](../apps/web/src/components/ui/table.tsx) 为主。页面标题区放新增按钮，表格末列放行操作，新增和编辑使用共享 [Dialog 组件](../apps/web/src/components/ui/dialog.tsx)。保存成功后返回原列表并刷新数据，失败在弹窗内保留表单值和错误提示。窄屏可在表格范围内横向滚动。
+- 账号、项目、资源等管理列表以共享 [Table 组件](../apps/web/src/components/ui/table.tsx) 为主。页面标题区放新增按钮，表格末列放行操作，新增和编辑使用共享 [Dialog 组件](../apps/web/src/components/ui/dialog.tsx)。保存成功后返回原列表并刷新数据，失败在弹窗内保留表单值和错误提示。窄屏可在表格范围内横向滚动。列表每页 20 条，表格下方使用共享 [Pagination 组件](../apps/web/src/components/ui/pagination.tsx) 显示总数和翻页；读取失败时用共享的 [LoadError](../apps/web/src/features/delivery/delivery-ui.tsx) 提示并提供「重新加载」。
+- 删除等需要确认的操作使用主题化的确认弹窗（共享的 [ConfirmDialog 与 RemoveDialog](../apps/web/src/features/delivery/delivery-ui.tsx)），文案说明影响后再执行。受业务规则限制时保留入口并禁用，同时给出原因。仅管理员可用的操作按角色渲染，后端同步校验。
 
 ## 组件状态与反馈
 

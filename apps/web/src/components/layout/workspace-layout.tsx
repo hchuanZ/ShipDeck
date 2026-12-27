@@ -33,7 +33,7 @@ export function WorkspaceLayout({ user }: { user: CurrentUser }) {
 
   return (
     <div className="min-h-dvh md:grid md:grid-cols-[var(--workspace-sidebar-width)_minmax(0,1fr)]">
-      <aside className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-4 py-3 md:flex-col md:items-stretch md:justify-start md:gap-0 md:border-r md:border-b-0 md:px-0 md:py-0">
+      <aside className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-4 py-3 md:sticky md:top-0 md:h-dvh md:self-start md:overflow-y-auto md:flex-col md:items-stretch md:justify-start md:gap-0 md:border-r md:border-b-0 md:px-0 md:py-0">
         <div className="basis-full md:basis-auto md:px-6 md:py-7">
           <BrandMark subtitle />
         </div>

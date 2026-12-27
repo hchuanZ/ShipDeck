@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link, useParams } from "@tanstack/react-router";
+import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { Pencil, Plus } from "lucide-react";
 import { CancelDialog, ManagementDialog, managementDate } from "@/components/management-dialog";
 import { Badge } from "@/components/ui/badge";
@@ -18,6 +18,8 @@ import {
   DELIVERY_API,
   deliveryQuery,
   environmentLabel,
+  PAGE_SIZE,
+  usePagedQuery,
   type Host,
   type HostDetail,
   type HostListEntry,
@@ -26,12 +28,17 @@ import {
   DeliveryForm,
   ErrorText,
   Field,
+  LoadError,
   Loading,
   PageTitle,
+  Pager,
   Panel,
+  RemoveDialog,
   targetAddress,
   useDeliveryAction,
 } from "./delivery-ui";
+
+const boundHint = "请先移除这台主机上的部署目标";
 
 function hostStatus(host: Host) {
   return host.checkOk === null ? "待检查" : host.checkOk ? "连接正常" : "连接失败";
@@ -143,14 +150,13 @@ function HostDialog({ host }: { host?: HostListEntry }) {
 }
 
 export function HostsPage() {
-  const hosts = useQuery(deliveryQuery<HostListEntry[]>(DELIVERY_API.hosts));
+  const hosts = usePagedQuery<HostListEntry>(DELIVERY_API.hosts);
   return (
     <div className="space-y-5 md:space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <PageTitle title="Docker 主机" description="管理服务器、连接状态和已绑定的部署目标。" />
         <HostDialog />
       </div>
-      <ErrorText error={hosts.error} />
       <Table aria-label="Docker 主机列表">
         <TableHeader>
           <TableRow>
@@ -170,14 +176,21 @@ export function HostsPage() {
               </TableCell>
             </TableRow>
           )}
-          {hosts.data?.length === 0 && (
+          {hosts.isError && (
+            <TableRow>
+              <TableCell colSpan={6}>
+                <LoadError error={hosts.error} onRetry={() => void hosts.refetch()} />
+              </TableCell>
+            </TableRow>
+          )}
+          {hosts.data?.items.length === 0 && (
             <TableRow>
               <TableCell colSpan={6} className="text-muted-foreground">
                 暂无主机。
               </TableCell>
             </TableRow>
           )}
-          {hosts.data?.map((host) => {
+          {hosts.data?.items.map((host) => {
             const address = `${host.sshUser}@${host.address}:${host.sshPort}`;
             return (
               <TableRow key={host.id}>
@@ -215,13 +228,31 @@ export function HostsPage() {
                   {host.checkedAt ? managementDate.format(new Date(host.checkedAt)) : "—"}
                 </TableCell>
                 <TableCell className="text-right">
-                  <HostDialog host={host} />
+                  <div className="flex justify-end gap-1">
+                    <HostDialog host={host} />
+                    <RemoveDialog
+                      ariaLabel={`删除主机 ${host.name}`}
+                      title="删除主机"
+                      description={`从资源中移除 ${host.name}（${address}），之后可以用相同的地址和端口重新登记。`}
+                      confirm="删除主机"
+                      disabledReason={host.targetCount > 0 ? boundHint : undefined}
+                      action={() => writeApi(DELIVERY_API.host(host.id), undefined, "DELETE")}
+                    />
+                  </div>
                 </TableCell>
               </TableRow>
             );
           })}
         </TableBody>
       </Table>
+      {hosts.data && (
+        <Pager
+          page={hosts.page}
+          pageSize={PAGE_SIZE}
+          total={hosts.data.total}
+          onChange={hosts.setPage}
+        />
+      )}
     </div>
   );
 }
@@ -230,17 +261,37 @@ export function HostPage() {
   const { hostId } = useParams({ from: "/workspace/hosts/$hostId" });
   const host = useQuery(deliveryQuery<HostDetail>(DELIVERY_API.host(hostId)));
   const action = useDeliveryAction();
+  const navigate = useNavigate();
   const data = host.data;
-  if (!data) return host.isPending ? <Loading /> : <ErrorText error={host.error} />;
+  if (!data) {
+    return host.isPending ? (
+      <Loading />
+    ) : (
+      <LoadError error={host.error} onRetry={() => void host.refetch()} />
+    );
+  }
   return (
     <div className="space-y-6">
       <Link to={ROUTE.HOSTS} className="text-sm text-muted-foreground hover:underline">
         返回主机
       </Link>
-      <PageTitle
-        title={data.name}
-        description={`${data.sshUser}@${data.address}:${data.sshPort}`}
-      />
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <PageTitle
+          title={data.name}
+          description={`${data.sshUser}@${data.address}:${data.sshPort}`}
+        />
+        <RemoveDialog
+          ariaLabel={`删除主机 ${data.name}`}
+          title="删除主机"
+          description={`从资源中移除 ${data.name}，之后可以用相同的地址和端口重新登记。`}
+          confirm="删除主机"
+          disabledReason={data.targets.length > 0 ? boundHint : undefined}
+          action={async () => {
+            await writeApi(DELIVERY_API.host(data.id), undefined, "DELETE");
+            await navigate({ to: ROUTE.HOSTS });
+          }}
+        />
+      </div>
       <Panel title="SSH 与 Docker">
         <Badge variant="secondary">{hostStatus(data)}</Badge>
         {data.checkMessage && (

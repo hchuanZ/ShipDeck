@@ -4,8 +4,8 @@ ShipDeck 是面向开发团队的自托管 CI/CD 平台。团队用 Docker Compo
 
 ## 工程底座
 
-- `apps/web` 使用 Vite+、React 和 TypeScript。TanStack Router 管理路由，TanStack Query 管理 API 数据，shadcn/ui 与 Tailwind CSS 提供界面组件和主题。当前提供登录、服务状态和管理员账号管理。
-- `apps/api` 使用 NestJS、Express、TypeORM 和 PostgreSQL。数据库变更通过 migration 管理。登录态采用服务端 Session，业务 API 默认要求登录。
+- `apps/web` 使用 Vite+、React 和 TypeScript。TanStack Router 管理路由，TanStack Query 管理 API 数据，shadcn/ui 与 Tailwind CSS 提供界面组件和主题。当前提供登录、账号管理、服务状态、项目与应用、资源主机和发布记录页面。
+- `apps/api` 使用 NestJS、Express、TypeORM 和 PostgreSQL。数据库变更通过 migration 管理。登录态采用服务端 Session，业务 API 默认要求登录。列表接口分页返回，每页默认 20 条；项目、应用、主机和部署目标只做逻辑删除。
 - 仓库使用 pnpm workspace。容器交付时由 NestJS 同源提供页面和 `/api`，Compose 依次启动 PostgreSQL、执行迁移并启动应用。
 - 本地开发、镜像搬迁和数据库备份恢复命令见 [README](README.md)。
 

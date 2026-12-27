@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException, UnauthorizedException } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { QueryFailedError, Repository } from "typeorm";
+import { pagination } from "../pagination.js";
 import type { Principal } from "./auth-access.js";
 import {
   hashPassword,
@@ -55,10 +56,22 @@ export class AuthService {
     });
   }
 
-  async listUsers() {
-    return this.users.find({
+  async listUsers(input: unknown) {
+    const { page, pageSize, offset: skip } = pagination(input);
+    const [items, total] = await this.users.findAndCount({
       select: { id: true, username: true, role: true, active: true, createdAt: true },
       order: { id: "ASC" },
+      skip,
+      take: pageSize,
+    });
+    return { items, total, page, pageSize };
+  }
+
+  accountOptions() {
+    return this.users.find({
+      select: { id: true, username: true },
+      where: { active: true },
+      order: { username: "ASC", id: "ASC" },
     });
   }
 

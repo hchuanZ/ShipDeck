@@ -1,7 +1,8 @@
-import { BadRequestException, Body, Controller, Get, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Query, Req } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Delete, Get, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Query, Req } from "@nestjs/common";
 import { type AuthenticatedRequest, RequireRole } from "../auth/auth-access.js";
 import { USER_ROLE } from "../auth/user.entity.js";
-import { DELIVERY_PATH, ENVIRONMENT, positiveInt } from "./delivery-model.js";
+import { positiveInt } from "../validation.js";
+import { DELIVERY_PATH, ENVIRONMENT } from "./delivery-model.js";
 import { DeliveryService } from "./delivery.service.js";
 
 @Controller(DELIVERY_PATH.PROJECTS)
@@ -9,7 +10,10 @@ export class ProjectsController {
   constructor(private readonly service: DeliveryService) {}
 
   @Get()
-  list(@Req() request: AuthenticatedRequest) { return this.service.listProjects(request.currentUser); }
+  list(@Req() request: AuthenticatedRequest, @Query() query: unknown) { return this.service.listProjects(request.currentUser, query); }
+
+  @Get(DELIVERY_PATH.OPTIONS)
+  options(@Req() request: AuthenticatedRequest) { return this.service.projectOptions(request.currentUser); }
 
   @Post()
   @RequireRole(USER_ROLE.ADMIN)
@@ -23,6 +27,10 @@ export class ProjectsController {
   @Patch(":projectId")
   @RequireRole(USER_ROLE.ADMIN)
   update(@Param("projectId", ParseIntPipe) id: number, @Body() input: unknown) { return this.service.updateProject(id, input); }
+
+  @Delete(":projectId")
+  @RequireRole(USER_ROLE.ADMIN)
+  remove(@Param("projectId", ParseIntPipe) id: number) { return this.service.removeProject(id); }
 
   @Post(`:projectId/${DELIVERY_PATH.MEMBERS}`)
   @RequireRole(USER_ROLE.ADMIN)
@@ -38,10 +46,21 @@ export class ProjectsController {
   application(@Param("projectId", ParseIntPipe) projectId: number, @Param("applicationId", ParseIntPipe) id: number,
     @Req() request: AuthenticatedRequest) { return this.service.application(projectId, id, request.currentUser); }
 
+  @Delete(`:projectId/${DELIVERY_PATH.APPLICATIONS}/:applicationId`)
+  @RequireRole(USER_ROLE.ADMIN)
+  removeApplication(@Param("projectId", ParseIntPipe) projectId: number, @Param("applicationId", ParseIntPipe) id: number) {
+    return this.service.removeApplication(projectId, id);
+  }
+
   @Post(`:projectId/${DELIVERY_PATH.APPLICATIONS}/:applicationId/${DELIVERY_PATH.TARGETS}`)
   @RequireRole(USER_ROLE.ADMIN)
   saveTarget(@Param("projectId", ParseIntPipe) projectId: number, @Param("applicationId", ParseIntPipe) id: number,
     @Body() input: unknown) { return this.service.saveTarget(projectId, id, input); }
+
+  @Delete(`:projectId/${DELIVERY_PATH.APPLICATIONS}/:applicationId/${DELIVERY_PATH.TARGETS}/:targetId`)
+  @RequireRole(USER_ROLE.ADMIN)
+  removeTarget(@Param("projectId", ParseIntPipe) projectId: number, @Param("applicationId", ParseIntPipe) applicationId: number,
+    @Param("targetId", ParseUUIDPipe) targetId: string) { return this.service.removeTarget(projectId, applicationId, targetId); }
 }
 
 @RequireRole(USER_ROLE.ADMIN)
@@ -50,7 +69,10 @@ export class HostsController {
   constructor(private readonly service: DeliveryService) {}
 
   @Get()
-  list() { return this.service.listHosts(); }
+  list(@Query() query: unknown) { return this.service.listHosts(query); }
+
+  @Get(DELIVERY_PATH.OPTIONS)
+  options() { return this.service.hostOptions(); }
 
   @Post()
   create(@Body() input: unknown) { return this.service.createHost(input); }
@@ -60,6 +82,9 @@ export class HostsController {
 
   @Patch(":id")
   update(@Param("id", ParseIntPipe) id: number, @Body() input: unknown) { return this.service.updateHost(id, input); }
+
+  @Delete(":id")
+  remove(@Param("id", ParseIntPipe) id: number) { return this.service.removeHost(id); }
 
   @Post(`:id/${DELIVERY_PATH.CHECK}`)
   check(@Param("id", ParseIntPipe) id: number) { return this.service.checkHost(id); }
@@ -71,14 +96,15 @@ export class ReleasesController {
 
   @Get()
   list(@Req() request: AuthenticatedRequest, @Query("projectId") project: unknown,
-    @Query("applicationId") application: unknown, @Query("kind") kind: unknown) {
+    @Query("applicationId") application: unknown, @Query("kind") kind: unknown, @Query("page") page: unknown,
+    @Query("pageSize") pageSize: unknown) {
     if (kind !== undefined && kind !== ENVIRONMENT.TEST && kind !== ENVIRONMENT.PRODUCTION) {
       throw new BadRequestException("环境筛选值无效。");
     }
     return this.service.listReleases(request.currentUser, {
       projectId: project === undefined ? undefined : positiveInt(project, "项目"),
       applicationId: application === undefined ? undefined : positiveInt(application, "应用"), kind,
-    });
+    }, { page, pageSize });
   }
 
   @Post(`${DELIVERY_PATH.TARGETS}/:targetId`)
