@@ -46,12 +46,12 @@ export class AuthService {
       .getOne();
     const valid = await verifyPassword(user?.passwordHash ?? (await this.dummyHash), password);
     if (!user || !valid) throw new UnauthorizedException("账号或密码错误。");
-    return { id: user.id, username: user.username, role: user.role };
+    return { id: user.id, username: user.username, role: user.role, avatarVersion: user.avatarVersion };
   }
 
   async findActiveUser(id: number): Promise<Principal | null> {
     return this.users.findOne({
-      select: { id: true, username: true, role: true },
+      select: { id: true, username: true, role: true, avatarVersion: true },
       where: { id, active: true },
     });
   }
@@ -59,12 +59,30 @@ export class AuthService {
   async listUsers(input: unknown) {
     const { page, pageSize, offset: skip } = pagination(input);
     const [items, total] = await this.users.findAndCount({
-      select: { id: true, username: true, role: true, active: true, createdAt: true },
+      select: { id: true, username: true, role: true, active: true, createdAt: true, avatarVersion: true },
       order: { id: "ASC" },
       skip,
       take: pageSize,
     });
-    return { items, total, page, pageSize };
+    const counts = new Map<number, number>();
+    if (items.length) {
+      const rows = await this.users.query<{ userId: number; count: number }[]>(`
+        SELECT m.user_id AS "userId", count(*)::int AS count
+        FROM project_members m JOIN projects p ON p.id = m.project_id AND p.deleted_at IS NULL
+        WHERE m.user_id = ANY($1::int[]) GROUP BY m.user_id
+      `, [items.map(({ id }) => id)]);
+      for (const row of rows) counts.set(row.userId, row.count);
+    }
+    return { items: items.map((user) => ({ ...user, projectCount: counts.get(user.id) ?? 0 })), total, page, pageSize };
+  }
+
+  async accountProjectAccess(id: number) {
+    if (!(await this.users.existsBy({ id }))) throw new NotFoundException("账号不存在。");
+    return this.users.query<{ id: number; name: string; slug: string }[]>(`
+      SELECT p.id, p.name, p.slug
+      FROM project_members m JOIN projects p ON p.id = m.project_id AND p.deleted_at IS NULL
+      WHERE m.user_id = $1 ORDER BY p.name, p.id
+    `, [id]);
   }
 
   accountOptions() {
@@ -89,9 +107,9 @@ export class AuthService {
       throw new ConflictException("当前登录的管理员不能修改自己的角色。");
     }
     try {
-      return await this.manageUser(id, actorId, async (users) => {
+      return await this.manageUser(id, actorId, async (users, user) => {
         await users.update(id, identity);
-        return { id, ...identity };
+        return { id, ...identity, avatarVersion: user.avatarVersion };
       });
     } catch (error) {
       if (error instanceof QueryFailedError && (error.driverError as { code?: string }).code === "23505") {
@@ -101,7 +119,7 @@ export class AuthService {
     }
   }
 
-  private manageUser<T>(id: number, actorId: number, update: (users: Repository<User>) => Promise<T>): Promise<T> {
+  private manageUser<T>(id: number, actorId: number, update: (users: Repository<User>, user: User) => Promise<T>): Promise<T> {
     return this.users.manager.transaction(async (db) => {
       const users = db.getRepository(User);
       const locked = await users.createQueryBuilder("user")
@@ -109,8 +127,9 @@ export class AuthService {
       if (!locked.some((user) => user.id === actorId && user.active && user.role === USER_ROLE.ADMIN)) {
         throw new UnauthorizedException("当前账号已失效。");
       }
-      if (!locked.some((user) => user.id === id)) throw new NotFoundException("账号不存在。");
-      return update(users);
+      const user = locked.find((account) => account.id === id);
+      if (!user) throw new NotFoundException("账号不存在。");
+      return update(users, user);
     });
   }
 
@@ -131,7 +150,7 @@ export class AuthService {
     const passwordHash = await hashPassword(input.password);
     try {
       const user = await this.users.save(this.users.create({ username, passwordHash, role }));
-      return { id: user.id, username: user.username, role: user.role };
+      return { id: user.id, username: user.username, role: user.role, avatarVersion: null };
     } catch (error) {
       if (error instanceof QueryFailedError && (error.driverError as { code?: string }).code === "23505") {
         throw new ConflictException("这个账号已存在。");

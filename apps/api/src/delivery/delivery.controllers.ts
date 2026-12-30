@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, Get, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Query, Req } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Delete, Get, Header, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Query, Req } from "@nestjs/common";
 import { type AuthenticatedRequest, RequireRole } from "../auth/auth-access.js";
 import { USER_ROLE } from "../auth/user.entity.js";
 import { positiveInt } from "../validation.js";
@@ -79,6 +79,10 @@ export class HostsController {
 
   @Get(":id")
   host(@Param("id", ParseIntPipe) id: number) { return this.service.host(id); }
+
+  @Get(`:id/${DELIVERY_PATH.PORTS}`)
+  @Header("Cache-Control", "no-store")
+  ports(@Param("id", ParseIntPipe) id: number) { return this.service.hostPorts(id); }
 
   @Patch(":id")
   update(@Param("id", ParseIntPipe) id: number, @Body() input: unknown) { return this.service.updateHost(id, input); }

@@ -22,6 +22,12 @@ export class User {
   @Column({ type: "boolean", default: true })
   active!: boolean;
 
+  @Column({ name: "avatar_data", type: "bytea", nullable: true, select: false })
+  avatarData!: Buffer | null;
+
+  @Column({ name: "avatar_version", type: "uuid", nullable: true })
+  avatarVersion!: string | null;
+
   @CreateDateColumn({ name: "created_at", type: "timestamptz" })
   createdAt!: Date;
 }

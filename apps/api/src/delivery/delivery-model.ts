@@ -7,7 +7,7 @@ export const IMAGE_SOURCE = { REGISTRY: "registry", LOCAL: "local" } as const;
 export const BIND_ADDRESS = { LOCAL: "127.0.0.1", NETWORK: "0.0.0.0" } as const;
 export const DELIVERY_PATH = {
   PROJECTS: "projects", HOSTS: "hosts", RELEASES: "releases", MEMBERS: "members", OPTIONS: "options",
-  APPLICATIONS: "applications", TARGETS: "targets", CHECK: "check", ROLLBACK: "rollback", OUTPUT: "output",
+  APPLICATIONS: "applications", TARGETS: "targets", CHECK: "check", PORTS: "ports", ROLLBACK: "rollback", OUTPUT: "output",
 } as const;
 export const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
 export const KEY_FILE_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/;
@@ -37,14 +37,14 @@ export function imageSource(input: unknown): ImageSource {
   return source;
 }
 
-export function targetConfig(input: unknown): TargetConfig {
+export function targetConfig(input: unknown, currentPort?: number): TargetConfig {
   const bindAddress = field(input, "bindAddress") ?? BIND_ADDRESS.LOCAL;
   if (bindAddress !== BIND_ADDRESS.LOCAL && bindAddress !== BIND_ADDRESS.NETWORK) {
     throw new BadRequestException("请选择支持的入口绑定地址。");
   }
   return {
     hostId: positiveInt(field(input, "hostId"), "主机"),
-    hostPort: positiveInt(field(input, "hostPort"), "主机端口", 65535),
+    hostPort: positiveInt(field(input, "hostPort") ?? currentPort, "主机端口", 65535),
     containerPort: positiveInt(field(input, "containerPort"), "容器端口", 65535),
     bindAddress,
     healthPath: textField(input, "healthPath", "健康检查路径", 180, /^\/(?!\/)[a-zA-Z0-9._~/%-]*$/),

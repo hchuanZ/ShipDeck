@@ -14,14 +14,18 @@ export const AUTH_API = {
   logout: "/api/auth/logout",
   users: "/api/users",
   userOptions: "/api/users/options",
+  projectAccess: (id: number) => `/api/users/${id}/project-access`,
+  avatars: "/api/avatars",
 } as const;
 export const accountsKey = ["auth", "accounts"] as const;
 
 const HTTP_UNAUTHORIZED = 401;
 const CSRF_HEADER = "X-CSRF-Token";
 
-export type CurrentUser = { id: number; username: string; role: Role };
-export type Account = CurrentUser & { active: boolean; createdAt: string };
+export type AvatarIdentity = { id: number; username: string; avatarVersion: string | null };
+export type CurrentUser = AvatarIdentity & { role: Role };
+export type Account = CurrentUser & { active: boolean; createdAt: string; projectCount: number };
+export type AccountProject = { id: number; name: string; slug: string };
 export type AccountOption = { id: number; username: string };
 export type Credentials = { username: string; password: string };
 
@@ -40,14 +44,18 @@ async function requireSuccess(response: Response): Promise<void> {
   throw new AuthRequestError(message);
 }
 
-async function mutate(path: string, data?: unknown, method: "POST" | "PATCH" | "DELETE" = "POST") {
+type WriteMethod = "POST" | "PATCH" | "PUT" | "DELETE";
+
+async function mutate(path: string, data?: unknown, method: WriteMethod = "POST") {
   const response = await fetch(AUTH_API.csrf, { cache: "no-store" });
   await requireSuccess(response);
   const { csrfToken } = (await response.json()) as { csrfToken: string };
+  const headers: Record<string, string> = { [CSRF_HEADER]: csrfToken };
+  if (!(data instanceof FormData)) headers["Content-Type"] = "application/json";
   return fetch(path, {
     method,
-    headers: { [CSRF_HEADER]: csrfToken, "Content-Type": "application/json" },
-    body: data ? JSON.stringify(data) : undefined,
+    headers,
+    body: data instanceof FormData ? data : JSON.stringify(data),
   });
 }
 
@@ -57,7 +65,7 @@ export async function readApi<T>(path: string, signal?: AbortSignal): Promise<T>
   return (await response.json()) as T;
 }
 
-export async function writeApi<T>(path: string, data?: unknown, method?: "PATCH" | "DELETE") {
+export async function writeApi<T>(path: string, data?: unknown, method?: WriteMethod) {
   const response = await mutate(path, data, method);
   await requireSuccess(response);
   return (await response.json()) as T;
@@ -90,6 +98,14 @@ export const accountOptionsQuery = queryOptions({
     return (await response.json()) as AccountOption[];
   },
 });
+
+export function accountProjectAccessQuery(id: number) {
+  return queryOptions({
+    queryKey: [...accountsKey, AUTH_API.projectAccess(id)],
+    queryFn: ({ signal }) => readApi<AccountProject[]>(AUTH_API.projectAccess(id), signal),
+    retry: false,
+  });
+}
 
 export async function signIn(credentials: Credentials): Promise<CurrentUser> {
   const response = await mutate(AUTH_API.login, credentials);

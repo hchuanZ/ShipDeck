@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { Pencil, Plus } from "lucide-react";
+import { PageBack, usePageOrigin } from "@/components/layout/page-back";
 import { CancelDialog, ManagementDialog, managementDate } from "@/components/management-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -34,9 +35,11 @@ import {
   Pager,
   Panel,
   RemoveDialog,
-  targetAddress,
+  StatusBadge,
   useDeliveryAction,
 } from "./delivery-ui";
+import { AliyunSecurityGroupsPanel } from "./aliyun-security-groups";
+import { LiveHostPorts } from "./live-host-ports";
 
 const boundHint = "请先移除这台主机上的部署目标";
 
@@ -150,7 +153,7 @@ function HostDialog({ host }: { host?: HostListEntry }) {
 }
 
 export function HostsPage() {
-  const hosts = usePagedQuery<HostListEntry>(DELIVERY_API.hosts);
+  const hosts = usePagedQuery<HostListEntry>(DELIVERY_API.hosts, { route: ROUTE.HOSTS });
   return (
     <div className="space-y-5 md:space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -198,6 +201,7 @@ export function HostsPage() {
                   <Link
                     className="block max-w-52 truncate font-medium underline-offset-4 hover:underline"
                     to={ROUTE.HOST}
+                    state={{ shipdeckBackLabel: "资源列表" }}
                     params={{ hostId: String(host.id) }}
                     title={host.name}
                   >
@@ -262,19 +266,24 @@ export function HostPage() {
   const host = useQuery(deliveryQuery<HostDetail>(DELIVERY_API.host(hostId)));
   const action = useDeliveryAction();
   const navigate = useNavigate();
+  const origin = usePageOrigin();
   const data = host.data;
+  const back = <PageBack label="资源列表" to={ROUTE.HOSTS} />;
   if (!data) {
-    return host.isPending ? (
-      <Loading />
-    ) : (
-      <LoadError error={host.error} onRetry={() => void host.refetch()} />
+    return (
+      <div className="space-y-5">
+        {back}
+        {host.isPending ? (
+          <Loading />
+        ) : (
+          <LoadError error={host.error} onRetry={() => void host.refetch()} />
+        )}
+      </div>
     );
   }
   return (
     <div className="space-y-6">
-      <Link to={ROUTE.HOSTS} className="text-sm text-muted-foreground hover:underline">
-        返回主机
-      </Link>
+      {back}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <PageTitle
           title={data.name}
@@ -288,7 +297,8 @@ export function HostPage() {
           disabledReason={data.targets.length > 0 ? boundHint : undefined}
           action={async () => {
             await writeApi(DELIVERY_API.host(data.id), undefined, "DELETE");
-            await navigate({ to: ROUTE.HOSTS });
+            if (origin) origin.goBack();
+            else await navigate({ to: ROUTE.HOSTS, replace: true });
           }}
         />
       </div>
@@ -312,31 +322,85 @@ export function HostPage() {
           {action.pending ? "检查中…" : "测试连接"}
         </Button>
       </Panel>
-      <Panel title="部署目标">
-        {data.targets.length === 0 && (
-          <p className="text-sm text-muted-foreground">这台主机尚未分配给应用。</p>
-        )}
-        <ul className="divide-y divide-border">
-          {data.targets.map((target) => (
-            <li key={target.id} className="space-y-1 py-3 text-sm">
-              <Link
-                className="font-medium hover:underline"
-                to={ROUTE.APPLICATION}
-                params={{
-                  projectId: String(target.projectId),
-                  applicationId: String(target.applicationId),
-                }}
-              >
-                {target.projectName} / {target.applicationName} · {environmentLabel[target.kind]}
-              </Link>
-              <p className="font-mono text-xs text-muted-foreground">
-                {targetAddress(target.hostAddress, target.hostPort, target.bindAddress)} →{" "}
-                {target.containerPort}
-              </p>
-            </li>
-          ))}
-        </ul>
-      </Panel>
+      <AliyunSecurityGroupsPanel hostId={hostId} />
+      <LiveHostPorts hostId={hostId} />
+      <section aria-labelledby="host-ports-heading" className="space-y-3">
+        <h2 id="host-ports-heading" className="text-lg font-semibold">
+          端口与服务
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          以下端口来自 ShipDeck 的部署目标与发布记录。
+        </p>
+        <Table aria-label="端口与服务">
+          <TableHeader>
+            <TableRow>
+              <TableHead>主机入口</TableHead>
+              <TableHead>容器端口</TableHead>
+              <TableHead>应用与环境</TableHead>
+              <TableHead>当前版本</TableHead>
+              <TableHead>最近发布</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {!data.targets.length && (
+              <TableRow>
+                <TableCell colSpan={5} className="text-muted-foreground">
+                  这台主机尚未绑定部署目标。
+                </TableCell>
+              </TableRow>
+            )}
+            {data.targets.map((target) => (
+              <TableRow key={target.id}>
+                <TableCell>
+                  <code className="font-medium">
+                    {target.bindAddress}:{target.hostPort}
+                  </code>
+                </TableCell>
+                <TableCell>
+                  <code>{target.containerPort}</code>
+                </TableCell>
+                <TableCell>
+                  <Link
+                    className="font-medium underline-offset-4 hover:underline"
+                    to={ROUTE.APPLICATION}
+                    params={{
+                      projectId: String(target.projectId),
+                      applicationId: String(target.applicationId),
+                    }}
+                    search={{ environment: target.kind }}
+                    state={{ shipdeckBackLabel: "主机详情" }}
+                  >
+                    {target.applicationName} · {environmentLabel[target.kind]}
+                  </Link>
+                  <p className="text-xs text-muted-foreground">{target.projectName}</p>
+                </TableCell>
+                <TableCell className="max-w-56">
+                  {target.currentImage && target.currentReleaseId ? (
+                    <Link
+                      className="block truncate font-mono text-xs underline-offset-4 hover:underline"
+                      to={ROUTE.RELEASE}
+                      params={{ releaseId: target.currentReleaseId }}
+                      state={{ shipdeckBackLabel: "主机详情" }}
+                      title={target.currentImage}
+                    >
+                      {target.currentImage}
+                    </Link>
+                  ) : (
+                    <span className="text-muted-foreground">未发布</span>
+                  )}
+                </TableCell>
+                <TableCell>
+                  {target.latestStatus ? (
+                    <StatusBadge status={target.latestStatus} />
+                  ) : (
+                    <span className="text-muted-foreground">—</span>
+                  )}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </section>
     </div>
   );
 }

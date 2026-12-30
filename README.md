@@ -1,6 +1,6 @@
 # ShipDeck 交付台
 
-一站式 CI/CD 平台。当前提供登录、项目与成员管理、Docker 主机接入，以及从已有镜像发布、查看日志和回滚。
+ShipDeck 是自托管 CI/CD 平台。当前支持项目权限、内置 Gitea、站内代码与提交浏览、个人 Git 凭据、仓库级流水线，以及 Docker 发布、日志和回滚。 [对照产品蓝图查看实现状态](docs/implementation-status.md)
 
 ## 项目结构
 
@@ -11,8 +11,9 @@
 | `Dockerfile` | 构建前端和后端，将前端静态文件放进 API 镜像 |
 | `compose.yaml` | 启动数据库、运行迁移和启动应用 |
 | `compose.dev.yaml` | 为本机开发额外暴露 PostgreSQL 的本地端口 |
+| `compose.ci.yaml` | 启用 Gitea、BuildKit 和构建执行器 |
 
-pnpm workspace 统一管理依赖和锁文件。发布时页面和 `/api` 使用同一个地址，开发时由 Vite+ 把 `/api` 转发给 NestJS。容器内由 NestJS 为页面路由提供 SPA 回退，`/status` 可以直接打开和刷新。
+pnpm workspace 统一管理依赖和锁文件。发布时页面、业务 API 和 Git HTTP 使用同一个地址，开发时由 Vite+ 将 `/api` 和 `/git/` 转发给 NestJS。页面路由可直接打开和刷新。
 
 ## 用 Docker 启动
 
@@ -29,6 +30,8 @@ docker compose up -d --build --wait
 ```
 
 打开 [ShipDeck 登录页](http://127.0.0.1:3400/login)，或访问 [健康检查接口](http://127.0.0.1:3400/api/health)。默认监听本机。`SHIPDECK_PORT` 可用于切换宿主机端口。
+
+登录后可从左侧「操作手册」查找账号权限、Git、流水线、主机接入、发布回滚和排障步骤。
 
 Compose 等 PostgreSQL 就绪后运行 `migrate`，迁移成功才启动应用。`migrate` 正常退出是预期行为。已有安装升级到新版本时使用同一命令，Compose 会先执行新增的迁移再启动应用。数据库保存在 `pgdata` 命名卷中。
 
@@ -61,6 +64,10 @@ unset first_password
 
 用刚设置的账号登录，进入「账号管理」创建其他管理员或开发者。需要从源码运行初始化脚本时，先执行 `pnpm db:migrate`，再把密码通过标准输入传给 `node apps/api/dist/auth/bootstrap-admin.js admin`。使用 HTTPS 反向代理发布时，会话 Cookie 与代理配置见 [认证方案](docs/design/authentication.md)。
 
+## 使用内置 Git 和流水线
+
+启用 `compose.ci.yaml` 后，管理员可以在项目的「仓库」中建仓、添加流水线和设置推送触发。开发者在「Git 凭据」生成令牌，从仓库详情复制克隆地址，在 Git 客户端输入 ShipDeck 账号名和令牌。从项目移除成员后，该成员的原令牌无法继续克隆或推送该项目的仓库。 [安装、凭据与推送触发](docs/design/gitea-ci.md)
+
 ## 发布已有镜像
 
 1. 在与 ShipDeck 同台的机器，把供部署使用的 SSH 私钥放到 `.shipdeck/keys/`，或用 `SHIPDECK_DEPLOY_KEYS_DIRECTORY` 指定绝对目录。Compose 只读挂载这个目录，应用进程需有读权限。源码运行可用 `SHIPDECK_DEPLOY_KEY_DIR` 指定密钥目录。
@@ -92,7 +99,7 @@ docker compose -f compose.yaml -f compose.dev.yaml up -d --wait db
 pnpm db:migrate
 ```
 
-在两个终端分别运行 `pnpm dev:api` 和 `pnpm dev:web`。前端默认地址是 [http://localhost:5173](http://localhost:5173)，API 使用本机 `3401`，数据库使用本机 `5433`。
+在两个终端分别运行 `pnpm dev:api` 和 `pnpm dev:web`。前端默认地址是 [http://localhost:5173](http://localhost:5173)，API 使用本机 `3401`，数据库使用本机 `5433`。单独运行 Gitea 时使用其他宿主机端口，避免与源码 API 占用同一个 `3401`。
 
 新增或调整前端页面时，参考 [ShipDeck 界面规范](rules/ui.md) 和 [技能索引](skills/README.md)。
 
@@ -126,3 +133,5 @@ docker compose up -d --no-build --wait
 ```
 
 恢复后打开 `/api/health` 检查应用与数据库。应用重建会复用原有数据卷。`docker compose down -v` 会删除该 Compose 项目的数据卷。
+
+启用 Git 和流水线时，仓库内容与 Gitea 配置还要通过 `gitea-data` 卷单独迁移。ShipDeck 的项目仓库关联、个人令牌摘要和构建记录随 PostgreSQL 迁移，Gitea 服务端凭据随受保护的 `.env` 配置迁移。 [Gitea 数据与配置](docs/design/gitea-ci.md)

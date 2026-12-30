@@ -1,6 +1,6 @@
 # ShipDeck 交付台
 
-ShipDeck 是面向开发团队的自托管 CI/CD 平台。团队用 Docker Compose 启动平台，再接入 Git 仓库、服务器与项目环境，完成构建、发布、日志查看和回滚。当前优先实现登录、项目权限和基于预构建镜像的 Docker 发布。
+ShipDeck 是面向开发团队的自托管 CI/CD 平台。团队用 Docker Compose 启动平台，启用 Gitea、连接 Docker 主机，在项目中管理成员、仓库和应用。流水线归仓库，部署目标归应用和环境。当前支持个人 Git 令牌、仓库分支触发构建、测试发布以及已有镜像发布与回滚。 [实现与验收状态](docs/implementation-status.md)
 
 ## 工程底座
 
@@ -15,6 +15,7 @@ ShipDeck 是面向开发团队的自托管 CI/CD 平台。团队用 Docker Compo
 | --- | --- |
 | 产品蓝图、Git、云主机和测试泳道 | [产品蓝图](docs/blueprint/product-roadmap.md) |
 | 当前要交付的范围和验收条件 | [第一阶段需求](docs/requirements/phase-01-foundation.md) |
+| Gitea、Git 令牌、仓库流水线 | [Gitea 接入方案](docs/design/gitea-ci.md) |
 | 登录、权限和 Docker 发布实现方案 | [第一阶段开发方案](docs/design/platform-foundation.md) |
 | 首位管理员、会话与角色权限 | [认证方案](docs/design/authentication.md) |
 | 术语、资源关系和行为约定 | [发布与资源模型](docs/specs/delivery-model.md) |

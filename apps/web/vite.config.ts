@@ -3,6 +3,8 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, lazyPlugins } from "vite-plus";
 
+const apiOrigin = "http://127.0.0.1:3401";
+
 // https://vite.dev/config/
 export default defineConfig({
   fmt: {},
@@ -22,7 +24,8 @@ export default defineConfig({
   },
   server: {
     proxy: {
-      "/api": "http://127.0.0.1:3401",
+      "/api": apiOrigin,
+      "^/git/": apiOrigin,
     },
   },
 });

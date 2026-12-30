@@ -1,15 +1,19 @@
 import { Injectable } from "@nestjs/common";
 import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { readFile, realpath } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { Readable } from "node:stream";
 import { Client } from "ssh2";
 import { DEPLOY_SCRIPT } from "./remote-deploy-script.js";
+import { parseHostPorts, PORT_SCAN_COMMAND } from "./port-inventory.js";
 import { IMAGE_ID, KEY_FILE_PATTERN, LOG_LIMIT, type HostConnection, type ImageSource, type TargetConfig } from "./delivery-model.js";
 
 const PROXY_IMAGE = "nginx:alpine";
 const SSH_READY_TIMEOUT = 10_000;
 const COMMAND_TIMEOUT = 20_000;
 const DEPLOY_TIMEOUT = 240_000;
+const IMPORT_TIMEOUT = 300_000;
 const REMOTE_LOCK_BUSY = 75;
 const KEY_DIR = process.env.SHIPDECK_DEPLOY_KEY_DIR ?? resolve(import.meta.dirname, "../../../../.shipdeck/keys");
 const RESULT_PREFIX = "SHIPDECK_RESULT ";
@@ -24,6 +28,12 @@ function quote(value: string | number): string {
 
 @Injectable()
 export class RemoteDocker {
+  async ports(host: HostConnection) {
+    const result = await this.run(host, PORT_SCAN_COMMAND);
+    if (result.code !== 0) throw new Error("端口探测失败，请检查主机的 ss 和 Docker 权限。");
+    return parseHostPorts(result.stdout);
+  }
+
   private async key(name: string) {
     if (!KEY_FILE_PATTERN.test(name)) throw new Error("SSH 密钥引用格式不正确。");
     try {
@@ -37,9 +47,10 @@ export class RemoteDocker {
   }
 
   private async run(host: HostConnection, command: string, options: {
-    stdin?: string; timeout?: number; signal?: AbortSignal; onOutput?: (text: string) => void;
+    stdin?: string | Readable; timeout?: number; signal?: AbortSignal; onOutput?: (text: string) => void;
   } = {}): Promise<CommandResult> {
     const privateKey = await this.key(host.keyRef).catch((error: Error) => {
+      if (options.stdin instanceof Readable) options.stdin.destroy();
       throw new RemoteDeploymentRejected(error.message);
     });
     return new Promise((resolve, reject) => {
@@ -56,6 +67,7 @@ export class RemoteDocker {
         settled = true;
         clearTimeout(deadline);
         signal?.removeEventListener("abort", abort);
+        if (options.stdin instanceof Readable) options.stdin.destroy();
         client.destroy();
         if (error) reject(!commandSent && !signal?.aborted ? new RemoteDeploymentRejected(error.message) : error);
         else if (result) resolve(result);
@@ -84,7 +96,12 @@ export class RemoteDocker {
             if (typeof code !== "number") finish(new Error("远程命令未返回退出码。"));
             else finish(undefined, { code, stdout, stderr });
           });
-          channel.end(options.stdin ?? "");
+          if (options.stdin instanceof Readable) {
+            options.stdin.once("error", (failure) => finish(failure));
+            options.stdin.pipe(channel);
+          } else {
+            channel.end(options.stdin ?? "");
+          }
         });
       });
       if (signal?.aborted) { abort(); return; }
@@ -105,6 +122,14 @@ export class RemoteDocker {
     const result = await this.run(host, `command -v flock >/dev/null && docker version --format '{{.Server.Version}}'`);
     if (result.code !== 0) throw new Error("无法执行 Docker 或运行主机缺少 flock。");
     return `SSH 正常 · Docker ${result.stdout.trim()}`;
+  }
+
+  async importImage(host: HostConnection, archive: string, image: string, signal: AbortSignal, onOutput: (text: string) => void) {
+    const result = await this.run(host, `docker image load && docker image inspect -f '{{.Id}}' ${quote(image)}`,
+      { stdin: createReadStream(archive), timeout: IMPORT_TIMEOUT, signal, onOutput });
+    const id = result.stdout.trimEnd().split("\n").at(-1) ?? "";
+    if (result.code !== 0 || !IMAGE_ID.test(id)) throw new Error("无法在部署主机导入构建产物。");
+    return id;
   }
 
   async deploy(host: HostConnection, target: TargetConfig, job: { id: string; targetId: string; image: string; imageId: string | null; imageSource: ImageSource },

@@ -157,23 +157,31 @@ export function SelectField({
   name,
   items,
   defaultValue,
+  value,
+  onValueChange,
+  placeholder = "暂无可选项",
 }: {
   label: string;
   name: string;
   items: Option[];
   defaultValue?: string;
+  value?: string | null;
+  onValueChange?: (value: string | null) => void;
+  placeholder?: string;
 }) {
   return (
     <div className="space-y-2">
       <Select
         name={name}
         items={items}
-        defaultValue={defaultValue ?? items[0]?.value ?? null}
+        defaultValue={value === undefined ? (defaultValue ?? items[0]?.value ?? null) : undefined}
+        value={value}
+        onValueChange={onValueChange}
         disabled={!items.length}
       >
         <SelectLabel className="block text-sm font-medium">{label}</SelectLabel>
         <SelectTrigger className="h-11 w-full">
-          <SelectValue placeholder="暂无可选项" />
+          <SelectValue placeholder={placeholder} />
         </SelectTrigger>
         <SelectContent>
           {items.map(({ value, label: text }) => (
@@ -218,6 +226,7 @@ export function DeliveryForm({
   submit,
   done,
   cancel,
+  disabled = false,
   destructive = false,
 }: {
   children: ReactNode;
@@ -225,12 +234,14 @@ export function DeliveryForm({
   submit: string;
   done?: string;
   cancel?: ReactNode;
+  disabled?: boolean;
   destructive?: boolean;
 }) {
   const state = useDeliveryAction();
   const [validation, setValidation] = useState<Record<string, string>>({});
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (disabled) return;
     const form = event.currentTarget;
     const invalid = Array.from(form.elements).filter(
       (element): element is HTMLInputElement =>
@@ -279,7 +290,7 @@ export function DeliveryForm({
         <Button
           type="submit"
           variant={destructive ? "destructive" : "default"}
-          disabled={state.pending}
+          disabled={disabled || state.pending}
           className="min-h-11 rounded-full px-4"
         >
           {state.pending ? "正在处理…" : submit}

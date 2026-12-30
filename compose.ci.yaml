@@ -1,0 +1,81 @@
+x-gitea-client: &gitea-client
+  SHIPDECK_GITEA_URL: http://gitea:3000
+  SHIPDECK_GITEA_PUBLIC_URL: ${SHIPDECK_GITEA_PUBLIC_URL:-http://localhost:3401}
+  SHIPDECK_GITEA_READ_TOKEN: ${SHIPDECK_GITEA_READ_TOKEN:-}
+
+services:
+  app:
+    environment:
+      <<: *gitea-client
+      SHIPDECK_GITEA_WEBHOOK_ORIGIN: http://app:3000
+      SHIPDECK_GITEA_PROVISION_TOKEN: ${SHIPDECK_GITEA_PROVISION_TOKEN:-}
+      SHIPDECK_GITEA_GIT_USER: ${SHIPDECK_GITEA_GIT_USER:-}
+      SHIPDECK_GITEA_GIT_TOKEN: ${SHIPDECK_GITEA_GIT_TOKEN:-}
+
+  gitea:
+    image: docker.gitea.com/gitea:29.0.0
+    restart: unless-stopped
+    environment:
+      GITEA__database__DB_TYPE: sqlite3
+      GITEA__security__INSTALL_LOCK: 'true'
+      GITEA__security__SECRET_KEY: ${SHIPDECK_GITEA_SECRET_KEY:?Set SHIPDECK_GITEA_SECRET_KEY in .env}
+      GITEA__server__ROOT_URL: ${SHIPDECK_GITEA_PUBLIC_URL:-http://localhost:3401}/
+      GITEA__server__DISABLE_SSH: 'true'
+      GITEA__service__DISABLE_REGISTRATION: 'true'
+      GITEA__egress.scopes.webhook__MODE: strict
+      GITEA__egress.scopes.webhook.allow.shipdeck__DOMAINS: app
+      GITEA__egress.scopes.webhook.allow.shipdeck__PORTS: '3000'
+      GITEA__egress.scopes.webhook.allow.shipdeck__RESOLVE_CIDRS: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+    ports:
+      - ${SHIPDECK_GITEA_BIND_ADDRESS:-127.0.0.1}:${SHIPDECK_GITEA_PORT:-3401}:3000
+    volumes:
+      - gitea-data:/data
+
+  buildkit:
+    image: moby/buildkit:v0.34.0
+    command: [--addr, 'unix:///run/shipdeck-buildkit/buildkitd.sock', --group, '1000', --oci-worker-net, bridge]
+    privileged: true
+    restart: unless-stopped
+    networks: [build]
+    volumes:
+      - build-cache:/var/lib/buildkit
+      - build-socket:/run/shipdeck-buildkit
+
+  ci-runner:
+    image: ${SHIPDECK_CI_IMAGE:-shipdeck-ci:local}
+    pull_policy: never
+    build:
+      context: .
+      target: ci-runner
+    command: [node, dist/ci/build-runner.js]
+    restart: unless-stopped
+    environment:
+      <<: *gitea-client
+      POSTGRES_HOST: db
+      POSTGRES_PORT: '5432'
+      POSTGRES_USER: ${POSTGRES_USER:-shipdeck}
+      POSTGRES_DB: ${POSTGRES_DB:-shipdeck}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      SHIPDECK_BUILDKIT_ADDR: unix:///run/shipdeck-buildkit/buildkitd.sock
+      SHIPDECK_DEPLOY_KEY_DIR: /run/shipdeck/keys
+    volumes:
+      - type: bind
+        source: ${SHIPDECK_DEPLOY_KEYS_DIRECTORY:-./.shipdeck/keys}
+        target: /run/shipdeck/keys
+        read_only: true
+      - build-socket:/run/shipdeck-buildkit:ro
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      gitea:
+        condition: service_started
+      buildkit:
+        condition: service_started
+
+networks:
+  build:
+
+volumes:
+  gitea-data:
+  build-cache:
+  build-socket:

@@ -70,6 +70,12 @@ export class UsersController {
     return this.auth.accountOptions();
   }
 
+  @Get(`:id/${AUTH_PATH.projectAccess}`)
+  @Header("Cache-Control", "no-store")
+  projectAccess(@Param("id", ParseIntPipe) id: number) {
+    return this.auth.accountProjectAccess(id);
+  }
+
   @Post()
   @Header("Cache-Control", "no-store")
   create(@Body() input: unknown) {

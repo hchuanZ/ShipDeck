@@ -1,8 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link, useNavigate, useParams } from "@tanstack/react-router";
+import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { useState } from "react";
+import { PageBack } from "@/components/layout/page-back";
 import { Button } from "@/components/ui/button";
 import { ROLE, sessionQuery, writeApi } from "@/features/auth/auth-api";
+import { UserAvatar } from "@/features/auth/user-avatar";
 import { ROUTE } from "@/routes";
 import {
   DELIVERY_API,
@@ -13,6 +15,7 @@ import {
   imageSourceLabel,
   isPendingRelease,
   PAGE_SIZE,
+  releaseSearch,
   usePagedQuery,
   type ProjectDetail,
   type ProjectOption,
@@ -32,31 +35,106 @@ import {
   targetAddress,
   useDeliveryAction,
 } from "./delivery-ui";
+import { RepositoryCommitLink } from "./repository-commit-link";
 
 const ALL = "all";
 const releasePoll = 1500;
+const releaseListRouteId = "/workspace/releases";
 const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "medium" });
 
-function selected(value: FormDataEntryValue | undefined): string {
-  return typeof value === "string" ? value : ALL;
+function ReleaseActor({ release }: { release: Release }) {
+  return (
+    <span className="inline-flex max-w-full items-center gap-1.5 align-middle">
+      <UserAvatar
+        user={{
+          id: release.actorId,
+          username: release.actor,
+          avatarVersion: release.actorAvatarVersion,
+        }}
+        className="size-5 text-[0.625rem]"
+      />
+      <span className="truncate">{release.actor}</span>
+    </span>
+  );
 }
 
-function optional(value: string): string | undefined {
-  return value === ALL ? undefined : value;
+function ReleaseFilters({ filters }: { filters: ReturnType<typeof releaseSearch> }) {
+  const navigate = useNavigate({ from: ROUTE.RELEASES });
+  const [projectId, setProjectId] = useState(String(filters.projectId ?? ALL));
+  const [applicationId, setApplicationId] = useState(String(filters.applicationId ?? ALL));
+  const projects = useQuery(deliveryQuery<ProjectOption[]>(DELIVERY_API.projectOptions));
+  const project = useQuery({
+    ...deliveryQuery<ProjectDetail>(DELIVERY_API.project(projectId)),
+    enabled: projectId !== ALL,
+  });
+  return (
+    <Panel title="按项目、应用和环境筛选">
+      <LoadError error={projects.error} onRetry={() => void projects.refetch()} />
+      <LoadError error={project.error} onRetry={() => void project.refetch()} />
+      <DeliveryForm
+        submit="应用筛选"
+        action={async (fields) => {
+          await navigate({
+            search: releaseSearch({ projectId, applicationId, kind: fields.kind }),
+            replace: true,
+            resetScroll: false,
+          });
+        }}
+      >
+        <div className="grid gap-3 sm:grid-cols-3">
+          <SelectField
+            name="projectId"
+            label="项目"
+            value={projectId}
+            onValueChange={(value) => {
+              setProjectId(value ?? ALL);
+              setApplicationId(ALL);
+            }}
+            items={[
+              { value: ALL, label: "全部项目" },
+              ...(projects.data ?? []).map((item) => ({
+                value: String(item.id),
+                label: item.name,
+              })),
+            ]}
+          />
+          <SelectField
+            name="applicationId"
+            label="应用"
+            value={applicationId}
+            onValueChange={(value) => setApplicationId(value ?? ALL)}
+            items={[
+              { value: ALL, label: "全部应用" },
+              ...(project.data?.applications ?? []).map((item) => ({
+                value: String(item.id),
+                label: item.name,
+              })),
+            ]}
+          />
+          <SelectField
+            name="kind"
+            label="环境"
+            defaultValue={filters.kind ?? ALL}
+            items={[
+              { value: ALL, label: "全部环境" },
+              { value: ENVIRONMENT.TEST, label: "测试" },
+              { value: ENVIRONMENT.PRODUCTION, label: "生产" },
+            ]}
+          />
+        </div>
+      </DeliveryForm>
+    </Panel>
+  );
 }
 
 export function ReleasesPage() {
-  const [filters, setFilters] = useState({ projectId: ALL, applicationId: ALL, kind: ALL });
-  const projects = useQuery(deliveryQuery<ProjectOption[]>(DELIVERY_API.projectOptions));
-  const project = useQuery({
-    ...deliveryQuery<ProjectDetail>(DELIVERY_API.project(filters.projectId)),
-    enabled: filters.projectId !== ALL,
-  });
+  const filters = useSearch({ from: releaseListRouteId });
   const releases = usePagedQuery<Release>(DELIVERY_API.releases, {
+    route: ROUTE.RELEASES,
     query: {
-      projectId: optional(filters.projectId),
-      applicationId: optional(filters.applicationId),
-      kind: optional(filters.kind),
+      projectId: filters.projectId,
+      applicationId: filters.applicationId,
+      kind: filters.kind,
     },
     polling: {
       every: releasePoll,
@@ -66,59 +144,10 @@ export function ReleasesPage() {
   return (
     <div className="space-y-6">
       <PageTitle title="发布记录" description="查看部署进度、运行镜像和历史回滚。" />
-      <Panel title="按项目、应用和环境筛选">
-        <LoadError error={projects.error} onRetry={() => void projects.refetch()} />
-        <DeliveryForm
-          submit="应用筛选"
-          action={async (fields) => {
-            const projectId = selected(fields.projectId);
-            setFilters({
-              projectId,
-              applicationId: projectId === filters.projectId ? selected(fields.applicationId) : ALL,
-              kind: selected(fields.kind),
-            });
-            releases.setPage(1);
-          }}
-        >
-          <div className="grid gap-3 sm:grid-cols-3">
-            <SelectField
-              name="projectId"
-              label="项目"
-              defaultValue={filters.projectId}
-              items={[
-                { value: ALL, label: "全部项目" },
-                ...(projects.data ?? []).map((item) => ({
-                  value: String(item.id),
-                  label: item.name,
-                })),
-              ]}
-            />
-            <SelectField
-              key={filters.projectId}
-              name="applicationId"
-              label="应用"
-              defaultValue={filters.applicationId}
-              items={[
-                { value: ALL, label: "全部应用" },
-                ...(project.data?.applications ?? []).map((item) => ({
-                  value: String(item.id),
-                  label: item.name,
-                })),
-              ]}
-            />
-            <SelectField
-              name="kind"
-              label="环境"
-              defaultValue={filters.kind}
-              items={[
-                { value: ALL, label: "全部环境" },
-                { value: ENVIRONMENT.TEST, label: "测试" },
-                { value: ENVIRONMENT.PRODUCTION, label: "生产" },
-              ]}
-            />
-          </div>
-        </DeliveryForm>
-      </Panel>
+      <ReleaseFilters
+        key={JSON.stringify([filters.projectId, filters.applicationId, filters.kind])}
+        filters={filters}
+      />
       <Panel title="最近发布">
         {releases.isPending && <Loading />}
         <LoadError error={releases.error} onRetry={() => void releases.refetch()} />
@@ -132,14 +161,22 @@ export function ReleasesPage() {
                 <Link
                   to={ROUTE.RELEASE}
                   params={{ releaseId: release.id }}
+                  state={{ shipdeckBackLabel: "发布记录" }}
                   className="block break-all font-medium hover:underline"
                 >
                   {release.projectName} / {release.applicationName} ·{" "}
                   {environmentLabel[release.kind]}
                 </Link>
                 <p className="break-all text-xs text-muted-foreground">
-                  {release.image} · {release.actor} · {dateTime.format(new Date(release.createdAt))}
+                  {release.image} · <ReleaseActor release={release} /> ·{" "}
+                  {dateTime.format(new Date(release.createdAt))}
                 </p>
+                {release.commitSha && (
+                  <p className="font-mono text-xs text-muted-foreground">
+                    {release.pipelineName && `${release.pipelineName} · `}
+                    {release.branch} · {release.commitSha.slice(0, 12)}
+                  </p>
+                )}
               </div>
               <StatusBadge status={release.status} />
             </li>
@@ -175,11 +212,17 @@ export function ReleasePage() {
     enabled: showOutput && Boolean(release.data?.current),
   });
   const data = release.data;
+  const back = <PageBack label="发布记录" to={ROUTE.RELEASES} />;
   if (!data) {
-    return release.isPending ? (
-      <Loading />
-    ) : (
-      <LoadError error={release.error} onRetry={() => void release.refetch()} />
+    return (
+      <div className="space-y-5">
+        {back}
+        {release.isPending ? (
+          <Loading />
+        ) : (
+          <LoadError error={release.error} onRetry={() => void release.refetch()} />
+        )}
+      </div>
     );
   }
   const canRollback =
@@ -188,9 +231,7 @@ export function ReleasePage() {
     !data.current;
   return (
     <div className="space-y-6">
-      <Link to={ROUTE.RELEASES} className="text-sm text-muted-foreground hover:underline">
-        返回发布记录
-      </Link>
+      {back}
       <PageTitle
         title={`${data.applicationName} · ${environmentLabel[data.kind]}`}
         description={`${data.projectName} / ${data.id}`}
@@ -204,12 +245,32 @@ export function ReleasePage() {
               className="text-sm underline"
               to={ROUTE.RELEASE}
               params={{ releaseId: data.rollbackOf }}
+              state={{ shipdeckBackLabel: "回滚记录" }}
             >
               回滚来源
             </Link>
           )}
         </div>
         <dl className="grid gap-3 text-sm sm:grid-cols-2">
+          {data.commitSha && (
+            <div className="sm:col-span-2">
+              <dt className="text-muted-foreground">Git 提交</dt>
+              {data.pipelineName && <dd className="mt-1 font-medium">{data.pipelineName}</dd>}
+              <dd className="mt-1 break-all">
+                <span className="text-muted-foreground">
+                  {data.repository} · {data.branch}{" "}
+                </span>
+                <RepositoryCommitLink
+                  projectId={data.projectId}
+                  repositoryId={data.repositoryId}
+                  branch={data.branch}
+                  sha={data.commitSha}
+                  label={data.commitSha}
+                  origin="发布详情"
+                />
+              </dd>
+            </div>
+          )}
           <div>
             <dt className="text-muted-foreground">镜像</dt>
             <dd className="break-all font-mono">{data.image}</dd>
@@ -225,7 +286,7 @@ export function ReleasePage() {
           <div>
             <dt className="text-muted-foreground">操作者</dt>
             <dd>
-              {data.actor} · {dateTime.format(new Date(data.createdAt))}
+              <ReleaseActor release={data} /> · {dateTime.format(new Date(data.createdAt))}
             </dd>
           </div>
           <div>
@@ -248,7 +309,12 @@ export function ReleasePage() {
                     void action.run(async () => {
                       const next = await writeApi<{ id: string }>(DELIVERY_API.rollback(data.id));
                       setConfirm(false);
-                      await navigate({ to: ROUTE.RELEASE, params: { releaseId: next.id } });
+                      await navigate({
+                        to: ROUTE.RELEASE,
+                        params: { releaseId: next.id },
+                        replace: true,
+                        state: (previous) => previous,
+                      });
                     })
                   }
                 >

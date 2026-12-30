@@ -8,7 +8,7 @@ import {
 import { Reflector } from "@nestjs/core";
 import type { Request } from "express";
 import { timingSafeEqual } from "node:crypto";
-import { type AuthenticatedRequest, PUBLIC_ACCESS, REQUIRED_ROLE } from "./auth-access.js";
+import { type AuthenticatedRequest, PUBLIC_ACCESS, REQUIRED_ROLE, SIGNED_WEBHOOK } from "./auth-access.js";
 import { CSRF_HEADER, CSRF_TOKEN_PATTERN } from "./auth.constants.js";
 import { AuthService } from "./auth.service.js";
 import type { UserRole } from "./user.entity.js";
@@ -26,6 +26,7 @@ export class SessionGuard implements CanActivate {
     const targets = [context.getHandler(), context.getClass()];
     const request = context.switchToHttp().getRequest<Request>();
     const isPublic = this.reflector.getAllAndOverride<boolean>(PUBLIC_ACCESS, targets);
+    if (isPublic && this.reflector.get<boolean>(SIGNED_WEBHOOK, context.getHandler())) return true;
 
     if (!isPublic) {
       const id = request.session?.userId;

@@ -10,6 +10,11 @@ import { CreateAuth1766400100000 } from "./migrations/1766400100000-create-auth.
 import { CreateDelivery1766400200000 } from "./migrations/1766400200000-create-delivery.js";
 import { AddReleaseSource1766400300000 } from "./migrations/1766400300000-add-release-source.js";
 import { AddSoftDelete1766400400000 } from "./migrations/1766400400000-add-soft-delete.js";
+import { AddUserAvatars1766400500000 } from "./migrations/1766400500000-add-user-avatars.js";
+import { AddGiteaBuilds1766400600000 } from "./migrations/1766400600000-add-gitea-builds.js";
+import { MovePipelinesToRepositories1766400700000 } from "./migrations/1766400700000-move-pipelines-to-repositories.js";
+import { AddGitCredentials1766400800000 } from "./migrations/1766400800000-add-git-credentials.js";
+import { AddAliyunHostBindings1766400900000 } from "./migrations/1766400900000-add-aliyun-host-bindings.js";
 
 const localEnvFile = resolve(import.meta.dirname, "../../../../.env");
 if (process.env.NODE_ENV !== "production" && existsSync(localEnvFile)) {
@@ -31,7 +36,8 @@ export const databaseOptions = {
   entities: [Project, User],
   migrations: [
     CreateProjects1766400000000, CreateAuth1766400100000, CreateDelivery1766400200000, AddReleaseSource1766400300000,
-    AddSoftDelete1766400400000,
+    AddSoftDelete1766400400000, AddUserAvatars1766400500000, AddGiteaBuilds1766400600000, MovePipelinesToRepositories1766400700000,
+    AddGitCredentials1766400800000, AddAliyunHostBindings1766400900000,
   ],
   synchronize: false,
 } satisfies DataSourceOptions;

@@ -1,7 +1,8 @@
-import { ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import { ConflictException, ForbiddenException, Injectable, NotFoundException, ServiceUnavailableException } from "@nestjs/common";
 import { DataSource, EntityManager, QueryFailedError } from "typeorm";
 import type { Principal } from "../auth/auth-access.js";
 import { USER_ROLE } from "../auth/user.entity.js";
+import { giteaLinks } from "../ci/gitea.js";
 import { fetchPage } from "../pagination.js";
 import { field, positiveInt, textField } from "../validation.js";
 import {
@@ -9,12 +10,15 @@ import {
   type EnvironmentKind, type HostConnection, type ImageSource, type ReleaseStatus, type Target, type TargetConfig,
 } from "./delivery-model.js";
 import { RemoteDocker } from "./remote-docker.js";
+import { tcpPortOccupied } from "./port-inventory.js";
 
+const PORT_SUGGESTION = { FIRST: 18400, LAST: 18999, COUNT: 30 } as const;
 const TARGET_COLUMNS = `t.id, t.project_id AS "projectId", t.application_id AS "applicationId",
   t.environment_id AS "environmentId", e.kind, t.host_id AS "hostId", h.name AS "hostName",
   h.address AS "hostAddress", t.host_port AS "hostPort", t.container_port AS "containerPort",
   t.bind_address AS "bindAddress", t.health_path AS "healthPath", t.current_release_id AS "currentReleaseId",
-  current.image AS "currentImage", latest.status AS "latestStatus"`;
+  current.image AS "currentImage", latest.status AS "latestStatus",
+  EXISTS (SELECT 1 FROM releases history WHERE history.target_id = t.id) AS "entryLocked"`;
 const TARGET_JOINS = `JOIN project_environments e ON e.id = t.environment_id
   JOIN delivery_hosts h ON h.id = t.host_id
   LEFT JOIN releases current ON current.id = t.current_release_id
@@ -22,11 +26,12 @@ const TARGET_JOINS = `JOIN project_environments e ON e.id = t.environment_id
 const TARGET_FROM = `FROM deployment_targets t ${TARGET_JOINS} WHERE t.deleted_at IS NULL`;
 const RELEASE_COLUMNS = `r.id, r.target_id AS "targetId", r.image, r.image_id AS "imageId", r.image_source AS "imageSource", r.status,
   r.created_at AS "createdAt", r.started_at AS "startedAt", r.finished_at AS "finishedAt", r.rollback_of AS "rollbackOf",
+  r.build_id AS "buildId", b.repository, b.branch, b.commit_sha AS "commitSha", b.pipeline_name AS "pipelineName",
   p.id AS "projectId", p.name AS "projectName", a.id AS "applicationId", a.name AS "applicationName", e.kind,
-  u.username AS actor, t.current_release_id = r.id AS current`;
+  u.username AS actor, u.id AS "actorId", u.avatar_version AS "actorAvatarVersion", t.current_release_id = r.id AS current`;
 const RELEASE_JOINS = `JOIN deployment_targets t ON t.id = r.target_id JOIN projects p ON p.id = t.project_id
   JOIN applications a ON a.id = t.application_id JOIN project_environments e ON e.id = t.environment_id
-  JOIN users u ON u.id = r.actor_id`;
+  JOIN users u ON u.id = r.actor_id LEFT JOIN builds b ON b.id = r.build_id`;
 const RELEASE_FROM = `FROM releases r ${RELEASE_JOINS} WHERE t.deleted_at IS NULL`;
 
 const HOST_COLUMNS = `id, name, address, ssh_user AS "sshUser", ssh_port AS "sshPort", key_ref AS "keyRef",
@@ -40,7 +45,9 @@ type HostListEntry = Host & { targetCount: number };
 type Release = {
   id: string; targetId: string; projectId: number; applicationId: number; image: string; imageId: string | null;
   status: ReleaseStatus; kind: EnvironmentKind; config: TargetConfig; current: boolean; imageSource: ImageSource;
+  buildId: string | null; repository: string | null; commitSha: string | null;
 };
+type BuildArtifact = { id: string; image: string; imageId: string; hostId: number; logs: string };
 
 function databaseError(error: unknown): string | undefined {
   return error instanceof QueryFailedError ? (error.driverError as { code?: string }).code : undefined;
@@ -153,14 +160,21 @@ export class DeliveryService {
 
   async project(id: number, user: Principal) {
     const project = await this.projectFor(id, user);
-    const [members, applications, environments, targets] = await Promise.all([
-      this.db.query(`SELECT u.id, u.username, u.active FROM project_members m JOIN users u ON u.id = m.user_id
+    const [members, applications, environments, targets, pipelines] = await Promise.all([
+      this.db.query(`SELECT u.id, u.username, u.active, u.avatar_version AS "avatarVersion" FROM project_members m JOIN users u ON u.id = m.user_id
         WHERE m.project_id = $1 ORDER BY u.username`, [id]),
       this.db.query(`SELECT id, name FROM applications WHERE project_id = $1 AND deleted_at IS NULL ORDER BY id`, [id]),
       this.db.query(`SELECT id, kind FROM project_environments WHERE project_id = $1 ORDER BY id`, [id]),
       this.db.query(`SELECT ${TARGET_COLUMNS} ${TARGET_FROM} AND t.project_id = $1`, [id]),
+      this.db.query(`SELECT pipeline.id, pipeline.name, pipeline.branch, pipeline.enabled,
+        pipeline.application_id AS "applicationId", pipeline.target_id AS "targetId",
+        repo.id AS "repositoryId", repo.full_name AS repository
+        FROM gitea_pipelines pipeline JOIN git_repositories repo ON repo.id = pipeline.repository_id
+        JOIN applications app ON app.id = pipeline.application_id AND app.project_id = repo.project_id
+        WHERE repo.project_id = $1 AND app.deleted_at IS NULL
+        ORDER BY pipeline.application_id, repo.full_name, pipeline.name, pipeline.id`, [id]),
     ]);
-    return { ...project, members, applications, environments, targets };
+    return { ...project, members, applications, environments, targets, pipelines };
   }
 
   async setMember(projectId: number, input: unknown) {
@@ -229,10 +243,30 @@ export class DeliveryService {
   async host(id: number) {
     const [host] = await this.db.query<Host[]>(`SELECT ${HOST_COLUMNS} FROM delivery_hosts WHERE id = $1 AND deleted_at IS NULL`, [id]);
     if (!host) throw new NotFoundException("主机不存在。");
-    const targets = await this.db.query(`SELECT ${TARGET_COLUMNS}, p.name AS "projectName", a.name AS "applicationName"
+    const targets = await this.db.query<(Target & { projectName: string; applicationName: string })[]>(`SELECT ${TARGET_COLUMNS}, p.name AS "projectName", a.name AS "applicationName"
       FROM deployment_targets t ${TARGET_JOINS} JOIN projects p ON p.id = t.project_id
-      JOIN applications a ON a.id = t.application_id WHERE t.deleted_at IS NULL AND t.host_id = $1`, [id]);
+      JOIN applications a ON a.id = t.application_id WHERE t.deleted_at IS NULL AND t.host_id = $1
+      ORDER BY t.host_port, t.id`, [id]);
     return { ...host, targets };
+  }
+
+  private async inspectPorts(host: HostConnection) {
+    return this.remote.ports(host).catch(() => {
+      throw new ServiceUnavailableException("无法探测主机端口，请检查 SSH、ss 和 Docker 权限后重试。");
+    });
+  }
+
+  async hostPorts(id: number) {
+    const host = await this.host(id);
+    const ports = await this.inspectPorts(host);
+    const reserved = host.targets.map(({ id, projectName, applicationName, kind, hostPort, bindAddress }) =>
+      ({ id, projectName, applicationName, kind, port: hostPort, address: bindAddress }));
+    const available: number[] = [];
+    const reservedPorts = new Set(reserved.map(({ port }) => port));
+    for (let port = PORT_SUGGESTION.FIRST; port <= PORT_SUGGESTION.LAST && available.length < PORT_SUGGESTION.COUNT; port++) {
+      if (!reservedPorts.has(port) && !tcpPortOccupied(ports, port)) available.push(port);
+    }
+    return { ports, reserved, available, checkedAt: new Date().toISOString() };
   }
 
   async createHost(input: unknown) {
@@ -298,18 +332,31 @@ export class DeliveryService {
 
   async saveTarget(projectId: number, applicationId: number, input: unknown) {
     const environmentId = positiveInt(field(input, "environmentId"), "环境");
-    const config = targetConfig(input);
+    const hostId = positiveInt(field(input, "hostId"), "主机");
     try {
       return await this.db.transaction(async (db) => {
         // Share the host and application locks with removal so a target cannot land on a removed row.
-        const [scope] = await db.query(`SELECT 1 FROM delivery_hosts h, applications a
+        const [scope] = await db.query<HostConnection[]>(`SELECT h.address, h.ssh_user AS "sshUser", h.ssh_port AS "sshPort",
+          h.key_ref AS "keyRef", h.fingerprint FROM delivery_hosts h, applications a
           JOIN project_environments e ON e.project_id = a.project_id
           WHERE h.id = $1 AND h.deleted_at IS NULL AND a.id = $2 AND a.project_id = $3 AND e.id = $4 AND a.deleted_at IS NULL
-          FOR SHARE OF h, a`, [config.hostId, applicationId, projectId, environmentId]);
+          FOR SHARE OF h, a`, [hostId, applicationId, projectId, environmentId]);
         if (!scope) throw new NotFoundException("应用、环境或主机不存在，或应用与环境不属于同一项目。");
         // Share the target lock with enqueue so it snapshots a complete, committed configuration.
-        await db.query(`SELECT id FROM deployment_targets WHERE project_id = $1
+        const [current] = await db.query<Pick<TargetConfig, "hostId" | "hostPort" | "bindAddress">[]>(`SELECT
+          host_id AS "hostId", host_port AS "hostPort", bind_address AS "bindAddress"
+          FROM deployment_targets WHERE project_id = $1
           AND application_id = $2 AND environment_id = $3 AND deleted_at IS NULL FOR UPDATE`, [projectId, applicationId, environmentId]);
+        const config = targetConfig(input, current?.hostId === hostId ? current.hostPort : undefined);
+        const sameEntry = current?.hostId === config.hostId && current.hostPort === config.hostPort && current.bindAddress === config.bindAddress;
+        if (!sameEntry) {
+          const [reserved] = await db.query(`SELECT 1 FROM deployment_targets WHERE host_id = $1 AND host_port = $2
+            AND deleted_at IS NULL AND (project_id, application_id, environment_id) <> ($3, $4, $5)`,
+          [config.hostId, config.hostPort, projectId, applicationId, environmentId]);
+          if (reserved || tcpPortOccupied(await this.inspectPorts(scope), config.hostPort)) {
+            throw new ConflictException("该 TCP 端口已被其他服务或部署目标占用，请选择空闲端口。");
+          }
+        }
         const [target] = await db.query(`INSERT INTO deployment_targets AS t
           (project_id, application_id, environment_id, host_id, host_port, container_port, bind_address, health_path)
           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -350,12 +397,15 @@ export class DeliveryService {
   }
 
   async release(id: string, user: Principal) {
-    const [release] = await this.db.query<Release[]>(`SELECT ${RELEASE_COLUMNS}, r.logs, r.config, h.name AS "hostName", h.address AS "hostAddress"
-      FROM releases r ${RELEASE_JOINS} JOIN delivery_hosts h ON h.id = t.host_id WHERE r.id = $1 AND t.deleted_at IS NULL
+    const [release] = await this.db.query<(Release & { repositoryId: number | null })[]>(`SELECT ${RELEASE_COLUMNS}, r.logs, r.config,
+      h.name AS "hostName", h.address AS "hostAddress", repository.id AS "repositoryId"
+      FROM releases r ${RELEASE_JOINS} JOIN delivery_hosts h ON h.id = t.host_id
+      LEFT JOIN git_repositories repository ON repository.project_id = t.project_id AND repository.full_name = b.repository
+      WHERE r.id = $1 AND t.deleted_at IS NULL
       AND ($2 OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = t.project_id AND m.user_id = $3))`,
       [id, user.role === USER_ROLE.ADMIN, user.id]);
     if (!release) throw new NotFoundException("发布不存在或无权访问。");
-    return release;
+    return { ...release, commitUrl: release.repository && release.commitSha ? giteaLinks(release.repository, release.commitSha).commitUrl : null };
   }
 
   async releaseOutput(id: string, user: Principal) {
@@ -367,23 +417,32 @@ export class DeliveryService {
     }) };
   }
 
-  async enqueue(targetId: string, user: Principal, input: unknown, rollback?: Release) {
-    const image = rollback?.image ?? imageReference(input);
-    const source = rollback ? IMAGE_SOURCE.LOCAL : imageSource(input);
+  async enqueue(targetId: string, user: Principal, input: unknown, rollback?: Release, build?: BuildArtifact) {
+    const image = rollback?.image ?? build?.image ?? imageReference(input);
+    const source = rollback || build ? IMAGE_SOURCE.LOCAL : imageSource(input);
     try {
       return await this.db.transaction(async (db) => {
         const [target] = await db.query<Target[]>(`SELECT ${TARGET_COLUMNS} FROM deployment_targets t ${TARGET_JOINS}
           WHERE t.id = $1 AND t.deleted_at IS NULL AND ($2 OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = t.project_id AND m.user_id = $3))
           FOR UPDATE OF t`, [targetId, user.role === USER_ROLE.ADMIN, user.id]);
         if (!target) throw new NotFoundException("部署目标不存在或无权访问。");
+        if (build && (target.kind !== ENVIRONMENT.TEST || target.hostId !== build.hostId)) {
+          throw new ConflictException("构建的测试主机已变更。");
+        }
         if (target.kind === ENVIRONMENT.PRODUCTION && user.role !== USER_ROLE.ADMIN) {
           throw new ForbiddenException("生产环境由平台管理员发布。");
         }
         if (rollback && target.currentReleaseId === rollback.id) throw new ConflictException("所选版本已在运行。");
         const { hostId, hostPort, containerPort, bindAddress, healthPath } = rollback?.config ?? target;
         const config: TargetConfig = { hostId, hostPort, containerPort, bindAddress, healthPath };
-        const [release] = await db.query(`INSERT INTO releases (target_id, actor_id, image, image_id, rollback_of, config, image_source)
-          VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, status`, [targetId, user.id, image, rollback?.imageId, rollback?.id, config, source]);
+        const [release] = await db.query(`INSERT INTO releases (target_id, actor_id, image, image_id, rollback_of, config, image_source, build_id)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id, status`,
+        [targetId, user.id, image, rollback?.imageId ?? build?.imageId, rollback?.id, config, source, rollback?.buildId ?? build?.id]);
+        if (build) {
+          const [finished] = await db.query(`WITH updated AS (UPDATE builds SET status=$2, logs=$3, finished_at=now()
+            WHERE id=$1 AND status=$4 RETURNING id) SELECT id FROM updated`, [build.id, RELEASE_STATUS.SUCCEEDED, build.logs, RELEASE_STATUS.RUNNING]);
+          if (!finished) throw new ConflictException("构建已结束，无法重复入队。");
+        }
         return release;
       });
     } catch (error) {
